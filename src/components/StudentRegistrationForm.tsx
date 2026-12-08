@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowLeft,
@@ -10,7 +10,13 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { db, isEmbeddedInIframe, isQuotaExceededError } from '../lib/firebase';
+import {
+  db,
+  getFirebaseErrorCode,
+  isEmbeddedInIframe,
+  isPermissionDeniedError,
+  isQuotaExceededError,
+} from '../lib/firebase';
 import { FORM_THEME_PRESETS } from '../lib/formConfig';
 import {
   compressPassportPhoto,
@@ -478,6 +484,14 @@ export function StudentRegistrationForm({
       return;
     }
 
+    if (!user.emailVerified) {
+      setFormError(
+        'আপনার অ্যাকাউন্টের ই-মেইল ঠিকানা এখনো যাচাইকৃত (verified) নয়। অনুগ্রহ করে লগআউট করে Google অ্যাকাউন্ট দিয়ে পুনরায় লগইন করুন।'
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
     setSubmitting(true);
     const applicantId = generateApplicantId();
 
@@ -496,14 +510,14 @@ export function StudentRegistrationForm({
     const submittedSkills = {} as ApplicantSkillsMap;
     SKILL_QUESTIONS.forEach((sq) => {
       if (isVis(`skill_${sq.key}` as BuiltInFieldKey)) {
-        submittedSkills[sq.key] = skills[sq.key];
+        submittedSkills[sq.key] = skills[sq.key] || 'না';
       }
     });
 
     const submittedCommitment = {} as ApplicantCommitmentMap;
     COMMITMENT_QUESTIONS.forEach((cq) => {
       if (isVis(`commit_${cq.key}` as BuiltInFieldKey)) {
-        submittedCommitment[cq.key] = commitment[cq.key];
+        submittedCommitment[cq.key] = commitment[cq.key] || 'হ্যাঁ';
       }
     });
 
@@ -512,12 +526,29 @@ export function StudentRegistrationForm({
       visibleCommitVals.length > 0 && visibleCommitVals.every((v) => v === 'হ্যাঁ');
 
     const sanitizedCustom: Record<string, string> = {};
+    let customCount = 0;
     cfg.customFields.forEach((cf) => {
+      if (customCount >= 30) return;
       if (cf.visible && isSecVisible(cf.section)) {
         const val = (customValues[cf.id] || '').trim().slice(0, 1000);
-        if (val) sanitizedCustom[cf.id] = val;
+        if (val) {
+          sanitizedCustom[cf.id] = val;
+          customCount += 1;
+        }
       }
     });
+
+    const allowedQuals = new Set<string>(QUALIFICATION_OPTIONS);
+    const safeQualifications = isVis('qualifications')
+      ? qualifications.filter((q) => allowedQuals.has(q)).slice(0, 10)
+      : [];
+    const safeGender: GenderOption | '' =
+      isVis('gender') && (gender === 'পুরুষ' || gender === 'নারী' || gender === 'অন্যান্য')
+        ? gender
+        : '';
+    const toSafeYesNo = (visible: boolean, val: YesNoOption): YesNoOption | '' =>
+      visible && (val === 'হ্যাঁ' || val === 'না') ? val : '';
+    const cleanMobileText = mobile.trim().slice(0, 20);
 
     const applicantPayload = {
       applicantId,
@@ -527,8 +558,8 @@ export function StudentRegistrationForm({
       fatherName: isVis('fatherName') ? fatherName.trim().slice(0, 160) : '',
       motherName: isVis('motherName') ? motherName.trim().slice(0, 160) : '',
       dateOfBirth: isVis('dateOfBirth') ? dateOfBirth.slice(0, 20) : '',
-      gender: isVis('gender') ? gender : ('' as const),
-      mobile: mobile.trim().slice(0, 20),
+      gender: safeGender,
+      mobile: cleanMobileText.length >= 10 ? cleanMobileText : normalizedMobile,
       normalizedMobile,
       altMobile: isVis('altMobile') ? altMobile.trim().slice(0, 20) : '',
       email: isVis('email') ? email.trim().slice(0, 160) : '',
@@ -540,18 +571,18 @@ export function StudentRegistrationForm({
         ? toEnDigits(nidOrBirthReg).trim().slice(0, 40)
         : '',
       hasPhoto: Boolean(isVis('photo') && photoDataUrl),
-      qualifications: isVis('qualifications') ? qualifications : [],
+      qualifications: safeQualifications,
       latestEducation: isVis('latestEducation') ? latestEducation.trim().slice(0, 100) : '',
       institutionName: isVis('institutionName') ? institutionName.trim().slice(0, 200) : '',
       passingYear: cleanYear,
       groupOrDept: isVis('groupOrDept') ? groupOrDept.trim().slice(0, 120) : '',
       gpa: isVis('gpa') ? gpa.trim().slice(0, 20) : '',
-      deviceOwnership: isVis('deviceOwnership') ? deviceOwnership : '',
-      regularComputerUse: isVis('regularComputerUse') ? regularComputerUse : ('' as const),
-      computerExperience: isVis('computerExperience') ? computerExperience : '',
-      banglaTyping: isVis('banglaTyping') ? banglaTyping : ('' as const),
-      englishTyping: isVis('englishTyping') ? englishTyping : ('' as const),
-      englishTypingSpeed: isVis('englishTypingSpeed') ? englishTypingSpeed : '',
+      deviceOwnership: isVis('deviceOwnership') ? deviceOwnership.slice(0, 60) : '',
+      regularComputerUse: toSafeYesNo(isVis('regularComputerUse'), regularComputerUse),
+      computerExperience: isVis('computerExperience') ? computerExperience.slice(0, 60) : '',
+      banglaTyping: toSafeYesNo(isVis('banglaTyping'), banglaTyping),
+      englishTyping: toSafeYesNo(isVis('englishTyping'), englishTyping),
+      englishTypingSpeed: isVis('englishTypingSpeed') ? englishTypingSpeed.slice(0, 60) : '',
       skills: submittedSkills,
       commitment: submittedCommitment,
       allCommitmentsYes,
@@ -600,19 +631,45 @@ export function StudentRegistrationForm({
       setCreatedRecord(localRecord);
       notify(`আবেদন সফল! আপনার আইডি: ${applicantId}`, 'success');
     } catch (err) {
+      const errCode = getFirebaseErrorCode(err);
+      console.error('Applicant registration submit failed:', { code: errCode, err });
+
       if (isQuotaExceededError(err)) {
         setQuotaExceeded(true);
         setFormError('ডাটাবেস কোটা পূর্ণ হয়েছে। অনুগ্রহ করে পরে চেষ্টা করুন।');
-      } else {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')) {
+      } else if (isPermissionDeniedError(err)) {
+        let ownExistingId = '';
+        try {
+          const lockSnap = await getDoc(doc(db, 'mobileLocks', normalizedMobile));
+          if (lockSnap.exists()) {
+            const lockData = lockSnap.data() as { applicantId?: string };
+            ownExistingId = lockData.applicantId || '';
+          }
+        } catch {
+          // Lock belongs to another user or read denied
+        }
+
+        if (ownExistingId) {
           setFormError(
-            'এই মোবাইল নম্বর দিয়ে ইতিমধ্যেই একটি আবেদন নিবন্ধিত আছে (অথবা কোনো তথ্য সঠিক ফরম্যাটে নেই)। একই মোবাইল নম্বর দিয়ে একাধিক আবেদন করা যাবে না।'
+            `এই মোবাইল নম্বর (${normalizedMobile}) দিয়ে আপনার অ্যাকাউন্ট থেকে ইতিমধ্যেই একটি আবেদন জমা দেওয়া আছে (আবেদন আইডি: ${ownExistingId})। একটি মোবাইল নম্বর দিয়ে কেবল একবারই আবেদন করা যাবে।`
           );
         } else {
-          setFormError('আবেদন জমা দিতে সমস্যা হয়েছে। ইন্টারনেট সংযোগ যাচাই করে পুনরায় চেষ্টা করুন।');
+          setFormError(
+            'এই মোবাইল নম্বর দিয়ে ইতিমধ্যেই একটি আবেদন নিবন্ধিত আছে অথবা অ্যাকাউন্ট/ফরম তথ্যের অনুমতি যাচাই ব্যর্থ হয়েছে (কোড: permission-denied)। নতুন মোবাইল নম্বর ব্যবহার করুন অথবা পুনরায় Google দিয়ে লগইন করে চেষ্টা করুন।'
+          );
         }
+      } else if (errCode === 'unauthenticated') {
+        setFormError('আপনার লগইন সেশনের মেয়াদ শেষ হয়ে গেছে। পুনরায় Google দিয়ে লগইন করে আবেদন জমা দিন।');
+      } else if (errCode === 'invalid-argument') {
+        setFormError('ফরমের কোনো একটি ঘরের তথ্য বৈধ ফরম্যাটে নেই (কোড: invalid-argument)। তথ্যগুলো যাচাই করে আবার চেষ্টা করুন।');
+      } else if (errCode === 'unavailable' || errCode === 'deadline-exceeded') {
+        setFormError(`ডাটাবেস সার্ভারে সাময়িক সংযোগ সমস্যা হয়েছে (${errCode})। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।`);
+      } else {
+        setFormError(
+          `আবেদন জমা দেওয়া যায়নি${errCode ? ` (কোড: ${errCode})` : ''}। অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।`
+        );
       }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSubmitting(false);
     }

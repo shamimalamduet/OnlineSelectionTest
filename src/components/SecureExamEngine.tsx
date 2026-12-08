@@ -24,7 +24,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db, getFirebaseErrorCode, isPermissionDeniedError } from '../lib/firebase';
 import { useApp } from '../context/AppContext';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -1014,13 +1014,17 @@ export function SecureExamEngine({
       if (document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});
       }
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')) {
+      const errCode = getFirebaseErrorCode(err);
+      if (isPermissionDeniedError(err)) {
         setStartError(
           'এই মোবাইল নম্বর দিয়ে এই পরীক্ষায় ইতিমধ্যেই একবার অংশগ্রহণ করা হয়েছে অথবা আপনার আবেদনটি এখনো অনুমোদিত নয়। প্রতিটি মোবাইল নম্বরের জন্য মাত্র ১ বার পরীক্ষার সুযোগ রয়েছে।'
         );
+      } else if (errCode === 'unavailable' || errCode === 'deadline-exceeded') {
+        setStartError(`ডাটাবেস সার্ভারে সাময়িক সংযোগ সমস্যা হয়েছে (${errCode})। ইন্টারনেট সংযোগ যাচাই করে পুনরায় চেষ্টা করুন।`);
       } else {
-        setStartError('পরীক্ষা শুরু করতে সমস্যা হয়েছে। ইন্টারনেট সংযোগ যাচাই করে পুনরায় চেষ্টা করুন।');
+        setStartError(
+          `পরীক্ষা শুরু করা যায়নি${errCode ? ` (কোড: ${errCode})` : ''}। অনুগ্রহ করে আবার চেষ্টা করুন।`
+        );
       }
       setPhase('briefing');
     }
