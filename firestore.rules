@@ -1,0 +1,871 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL PRIMITIVES ====================
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMobile(m) {
+      return m is string && m.size() == 11 && m.matches('^01[3-9][0-9]{8}$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'shamimalam.doict@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/adminUsers/$(request.auth.uid))
+      );
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidSystemSettings(data) {
+      return data.keys().hasAll([
+          'organizationName', 'officeName', 'location', 'programName', 'examTitle',
+          'defaultDurationMin', 'defaultPassMarks', 'maxAttempts', 'maxViolations',
+          'warningMessage1', 'warningMessage2', 'autoSubmitPolicy',
+          'registrationOpen', 'examOpen', 'resultsPublished', 'otpRequired',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'organizationName', 'officeName', 'location', 'programName', 'examTitle',
+          'examDate', 'defaultDurationMin', 'defaultPassMarks', 'maxAttempts', 'maxViolations',
+          'warningMessage1', 'warningMessage2', 'autoSubmitPolicy',
+          'registrationOpen', 'examOpen', 'resultsPublished', 'otpRequired',
+          'logoUrl', 'contactPhone', 'contactEmail', 'noticeText',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        isStr(data.organizationName, 1, 200) &&
+        isStr(data.officeName, 1, 200) &&
+        isStr(data.location, 1, 200) &&
+        isStr(data.programName, 1, 250) &&
+        isStr(data.examTitle, 1, 250) &&
+        isOptStr(data, 'examDate', 40) &&
+        data.defaultDurationMin is number && data.defaultDurationMin >= 1 && data.defaultDurationMin <= 600 &&
+        data.defaultPassMarks is number && data.defaultPassMarks >= 0 && data.defaultPassMarks <= 1000 &&
+        data.maxAttempts is number && data.maxAttempts >= 1 && data.maxAttempts <= 5 &&
+        data.maxViolations is number && data.maxViolations >= 1 && data.maxViolations <= 20 &&
+        isStr(data.warningMessage1, 1, 500) &&
+        isStr(data.warningMessage2, 1, 500) &&
+        data.autoSubmitPolicy in ['auto_submit', 'disqualify'] &&
+        data.registrationOpen is bool &&
+        data.examOpen is bool &&
+        data.resultsPublished is bool &&
+        data.otpRequired is bool &&
+        isOptStr(data, 'logoUrl', 48000) &&
+        isOptStr(data, 'contactPhone', 40) &&
+        isOptStr(data, 'contactEmail', 120) &&
+        isOptStr(data, 'noticeText', 1000) &&
+        data.updatedAt is timestamp &&
+        isStr(data.updatedBy, 1, 160);
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'addedBy']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'addedBy']) &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.displayName, 1, 160) &&
+        data.role in ['super_admin', 'admin', 'evaluator'] &&
+        data.createdAt is timestamp &&
+        isStr(data.addedBy, 1, 160);
+    }
+
+    function isValidMobileLock(data) {
+      return data.keys().hasAll(['normalizedMobile', 'applicantId', 'ownerUid', 'createdAt']) &&
+        data.keys().hasOnly(['normalizedMobile', 'applicantId', 'ownerUid', 'createdAt']) &&
+        isValidMobile(data.normalizedMobile) &&
+        isValidId(data.applicantId) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidApplicant(data) {
+      return data.keys().hasAll([
+          'applicantId', 'ownerUid', 'fullName', 'fatherName', 'motherName',
+          'dateOfBirth', 'gender', 'mobile', 'normalizedMobile',
+          'presentAddress', 'permanentAddress', 'upazila', 'district',
+          'qualifications', 'latestEducation', 'institutionName', 'passingYear',
+          'deviceOwnership', 'regularComputerUse', 'computerExperience',
+          'banglaTyping', 'englishTyping', 'englishTypingSpeed',
+          'skills', 'commitment', 'declarationAccepted', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'applicantId', 'ownerUid', 'ownerEmail', 'fullName', 'fatherName', 'motherName',
+          'dateOfBirth', 'gender', 'mobile', 'normalizedMobile', 'altMobile', 'email',
+          'presentAddress', 'permanentAddress', 'upazila', 'district', 'nidOrBirthReg', 'hasPhoto',
+          'qualifications', 'latestEducation', 'institutionName', 'passingYear', 'groupOrDept', 'gpa',
+          'deviceOwnership', 'regularComputerUse', 'computerExperience',
+          'banglaTyping', 'englishTyping', 'englishTypingSpeed',
+          'skills', 'commitment', 'allCommitmentsYes',
+          'motivation', 'aboutSelf', 'specialSkills', 'declarationAccepted',
+          'status', 'adminNote', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.applicantId) && data.applicantId.size() <= 64 &&
+        isValidId(data.ownerUid) &&
+        isOptStr(data, 'ownerEmail', 160) &&
+        isStr(data.fullName, 2, 160) &&
+        isStr(data.fatherName, 2, 160) &&
+        isStr(data.motherName, 2, 160) &&
+        isStr(data.dateOfBirth, 4, 20) &&
+        data.gender in ['পুরুষ', 'নারী', 'অন্যান্য'] &&
+        isStr(data.mobile, 10, 20) &&
+        isValidMobile(data.normalizedMobile) &&
+        isOptStr(data, 'altMobile', 20) &&
+        isOptStr(data, 'email', 160) &&
+        isStr(data.presentAddress, 2, 500) &&
+        isStr(data.permanentAddress, 2, 500) &&
+        isStr(data.upazila, 2, 100) &&
+        isStr(data.district, 2, 100) &&
+        isOptStr(data, 'nidOrBirthReg', 40) &&
+        (!('hasPhoto' in data) || data.hasPhoto is bool) &&
+        data.qualifications is list &&
+        data.qualifications.size() >= 1 &&
+        data.qualifications.size() <= 10 &&
+        data.qualifications[0] is string &&
+        data.qualifications.hasOnly(['SSC / সমমান', 'HSC / সমমান', 'Honours / স্নাতক', 'Masters / স্নাতকোত্তর', 'অন্যান্য']) &&
+        isStr(data.latestEducation, 1, 100) &&
+        isStr(data.institutionName, 2, 200) &&
+        isStr(data.passingYear, 4, 10) &&
+        isOptStr(data, 'groupOrDept', 120) &&
+        isOptStr(data, 'gpa', 20) &&
+        isStr(data.deviceOwnership, 2, 60) &&
+        data.regularComputerUse in ['হ্যাঁ', 'না'] &&
+        isStr(data.computerExperience, 2, 60) &&
+        data.banglaTyping in ['হ্যাঁ', 'না'] &&
+        data.englishTyping in ['হ্যাঁ', 'না'] &&
+        isStr(data.englishTypingSpeed, 2, 60) &&
+        data.skills is map && data.skills.size() <= 15 &&
+        data.commitment is map && data.commitment.size() <= 10 &&
+        (!('allCommitmentsYes' in data) || data.allCommitmentsYes is bool) &&
+        isOptStr(data, 'motivation', 2000) &&
+        isOptStr(data, 'aboutSelf', 1500) &&
+        isOptStr(data, 'specialSkills', 1000) &&
+        data.declarationAccepted == true &&
+        data.status in ['pending', 'approved', 'rejected', 'shortlisted', 'selected'] &&
+        isOptStr(data, 'adminNote', 500) &&
+        isOptStr(data, 'reviewedBy', 160) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidApplicantPhoto(data) {
+      return data.keys().hasAll(['applicantId', 'ownerUid', 'photoDataUrl', 'updatedAt']) &&
+        data.keys().hasOnly(['applicantId', 'ownerUid', 'photoDataUrl', 'updatedAt']) &&
+        isValidId(data.applicantId) &&
+        isValidId(data.ownerUid) &&
+        isStr(data.photoDataUrl, 10, 48000) &&
+        data.photoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$') &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll([
+          'questionText', 'type', 'marks', 'timeLimitSec', 'difficulty',
+          'category', 'language', 'evaluationType', 'enabled',
+          'createdAt', 'updatedAt', 'createdBy'
+        ]) &&
+        data.keys().hasOnly([
+          'questionText', 'type', 'optionA', 'optionB', 'optionC', 'optionD',
+          'marks', 'timeLimitSec', 'difficulty', 'category', 'language',
+          'typingText', 'accuracyRequirement', 'evaluationType', 'enabled',
+          'createdAt', 'updatedAt', 'createdBy'
+        ]) &&
+        isStr(data.questionText, 1, 2000) &&
+        data.type in ['mcq', 'short_answer', 'english_typing', 'bangla_typing', 'true_false', 'fill_blank'] &&
+        isOptStr(data, 'optionA', 500) &&
+        isOptStr(data, 'optionB', 500) &&
+        isOptStr(data, 'optionC', 500) &&
+        isOptStr(data, 'optionD', 500) &&
+        data.marks is number && data.marks > 0 && data.marks <= 100 &&
+        data.timeLimitSec is number && data.timeLimitSec >= 5 && data.timeLimitSec <= 1800 &&
+        data.difficulty in ['easy', 'medium', 'hard'] &&
+        isStr(data.category, 1, 120) &&
+        data.language in ['bn', 'en'] &&
+        isOptStr(data, 'typingText', 3000) &&
+        (!('accuracyRequirement' in data) || (data.accuracyRequirement is number && data.accuracyRequirement >= 0 && data.accuracyRequirement <= 100)) &&
+        data.evaluationType in ['auto', 'manual'] &&
+        data.enabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isStr(data.createdBy, 1, 160);
+    }
+
+    function isValidQuestionKey(data) {
+      return data.keys().hasAll(['questionId', 'correctAnswer', 'expectedAnswer', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['questionId', 'correctAnswer', 'expectedAnswer', 'updatedAt', 'updatedBy']) &&
+        isValidId(data.questionId) &&
+        isStr(data.correctAnswer, 0, 1000) &&
+        isStr(data.expectedAnswer, 0, 3000) &&
+        data.updatedAt is timestamp &&
+        isStr(data.updatedBy, 1, 160);
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll([
+          'title', 'examDate', 'startTime', 'endTime', 'totalDurationMin',
+          'questionIds', 'totalQuestions', 'totalMarks', 'passMarks',
+          'difficultyMode', 'randomQuestionOrder', 'randomOptionOrder',
+          'negativeMarking', 'negativeMarkValue', 'strictSequential',
+          'maxAttempts', 'isActive', 'instructions',
+          'createdAt', 'updatedAt', 'createdBy'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'description', 'examDate', 'startTime', 'endTime', 'totalDurationMin',
+          'questionIds', 'totalQuestions', 'totalMarks', 'passMarks',
+          'difficultyMode', 'randomQuestionOrder', 'randomOptionOrder',
+          'negativeMarking', 'negativeMarkValue', 'strictSequential',
+          'maxAttempts', 'isActive', 'instructions',
+          'createdAt', 'updatedAt', 'createdBy'
+        ]) &&
+        isStr(data.title, 2, 240) &&
+        isOptStr(data, 'description', 1500) &&
+        isStr(data.examDate, 0, 30) &&
+        isStr(data.startTime, 0, 20) &&
+        isStr(data.endTime, 0, 20) &&
+        data.totalDurationMin is number && data.totalDurationMin >= 1 && data.totalDurationMin <= 600 &&
+        data.questionIds is list && data.questionIds.size() <= 150 &&
+        (data.questionIds.size() == 0 || data.questionIds[0] is string) &&
+        data.totalQuestions is number && data.totalQuestions >= 0 && data.totalQuestions <= 150 &&
+        data.totalMarks is number && data.totalMarks >= 0 && data.totalMarks <= 5000 &&
+        data.passMarks is number && data.passMarks >= 0 && data.passMarks <= 5000 &&
+        data.difficultyMode in ['easy', 'medium', 'hard', 'mixed'] &&
+        data.randomQuestionOrder is bool &&
+        data.randomOptionOrder is bool &&
+        data.negativeMarking is bool &&
+        data.negativeMarkValue is number && data.negativeMarkValue >= 0 && data.negativeMarkValue <= 10 &&
+        data.strictSequential is bool &&
+        data.maxAttempts is number && data.maxAttempts >= 1 && data.maxAttempts <= 5 &&
+        data.isActive is bool &&
+        isStr(data.instructions, 0, 4000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isStr(data.createdBy, 1, 160);
+    }
+
+    function isValidExamAttemptLock(data) {
+      return data.keys().hasAll([
+          'examId', 'normalizedMobile', 'applicantId', 'ownerUid', 'attemptId', 'isTestMode', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'examId', 'normalizedMobile', 'applicantId', 'ownerUid', 'attemptId', 'isTestMode', 'createdAt'
+        ]) &&
+        isValidId(data.examId) &&
+        isValidMobile(data.normalizedMobile) &&
+        isValidId(data.applicantId) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.attemptId) &&
+        data.isTestMode == false &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidExamAttempt(data) {
+      return data.keys().hasAll([
+          'attemptId', 'examId', 'examTitle', 'applicantId', 'applicantName',
+          'normalizedMobile', 'ownerUid', 'isTestMode', 'status',
+          'questionOrder', 'currentQuestionIndex', 'currentQuestionStartedAt',
+          'startedAt', 'lastHeartbeatAt', 'answeredCount', 'totalQuestions', 'totalMarks',
+          'tabSwitchCount', 'fullscreenExitCount', 'copyAttemptCount', 'refreshCount',
+          'totalViolations', 'connectionStatus', 'rulesAccepted', 'otpVerified',
+          'evaluated', 'durationSec'
+        ]) &&
+        data.keys().hasOnly([
+          'attemptId', 'examId', 'examTitle', 'applicantId', 'applicantName',
+          'normalizedMobile', 'ownerUid', 'isTestMode', 'status',
+          'questionOrder', 'currentQuestionIndex', 'currentQuestionStartedAt',
+          'startedAt', 'lastHeartbeatAt', 'submittedAt', 'answeredCount',
+          'totalQuestions', 'totalMarks', 'tabSwitchCount', 'fullscreenExitCount',
+          'copyAttemptCount', 'refreshCount', 'totalViolations',
+          'connectionStatus', 'rulesAccepted', 'otpVerified',
+          'evaluated', 'durationSec'
+        ]) &&
+        isValidId(data.attemptId) &&
+        isValidId(data.examId) &&
+        isStr(data.examTitle, 1, 240) &&
+        isValidId(data.applicantId) &&
+        isStr(data.applicantName, 1, 160) &&
+        isValidMobile(data.normalizedMobile) &&
+        isValidId(data.ownerUid) &&
+        data.isTestMode is bool &&
+        data.status in ['in_progress', 'warning', 'submitted', 'auto_submitted', 'disqualified'] &&
+        data.questionOrder is list && data.questionOrder.size() >= 1 && data.questionOrder.size() <= 150 &&
+        data.questionOrder[0] is string &&
+        data.currentQuestionIndex is number && data.currentQuestionIndex >= 0 && data.currentQuestionIndex <= 150 &&
+        data.currentQuestionStartedAt is timestamp &&
+        data.startedAt is timestamp &&
+        data.lastHeartbeatAt is timestamp &&
+        (!('submittedAt' in data) || data.submittedAt == null || data.submittedAt is timestamp) &&
+        data.answeredCount is number && data.answeredCount >= 0 && data.answeredCount <= 150 &&
+        data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 150 &&
+        data.totalMarks is number && data.totalMarks >= 0 && data.totalMarks <= 5000 &&
+        data.tabSwitchCount is number && data.tabSwitchCount >= 0 && data.tabSwitchCount <= 500 &&
+        data.fullscreenExitCount is number && data.fullscreenExitCount >= 0 && data.fullscreenExitCount <= 500 &&
+        data.copyAttemptCount is number && data.copyAttemptCount >= 0 && data.copyAttemptCount <= 500 &&
+        data.refreshCount is number && data.refreshCount >= 0 && data.refreshCount <= 500 &&
+        data.totalViolations is number && data.totalViolations >= 0 && data.totalViolations <= 2000 &&
+        data.connectionStatus in ['online', 'reconnecting', 'offline'] &&
+        data.rulesAccepted == true &&
+        data.otpVerified is bool &&
+        data.evaluated is bool &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400;
+    }
+
+    function isValidAnswer(data) {
+      return data.keys().hasAll([
+          'attemptId', 'examId', 'questionId', 'questionType', 'applicantId',
+          'ownerUid', 'isTestMode', 'responseText', 'selectedOption',
+          'timeSpentSec', 'autoSaved', 'locked', 'savedAt',
+          'evaluatorComment', 'evaluatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'attemptId', 'examId', 'questionId', 'questionType', 'applicantId',
+          'ownerUid', 'isTestMode', 'responseText', 'selectedOption', 'typingStats',
+          'timeSpentSec', 'autoSaved', 'locked', 'savedAt',
+          'awardedMarks', 'isCorrect', 'evaluatorComment', 'evaluatedBy'
+        ]) &&
+        isValidId(data.attemptId) &&
+        isValidId(data.examId) &&
+        isValidId(data.questionId) &&
+        data.questionType in ['mcq', 'short_answer', 'english_typing', 'bangla_typing', 'true_false', 'fill_blank'] &&
+        isValidId(data.applicantId) &&
+        isValidId(data.ownerUid) &&
+        data.isTestMode is bool &&
+        isStr(data.responseText, 0, 5000) &&
+        isStr(data.selectedOption, 0, 20) &&
+        (!('typingStats' in data) || data.typingStats == null || (data.typingStats is map && data.typingStats.size() <= 10)) &&
+        data.timeSpentSec is number && data.timeSpentSec >= 0 && data.timeSpentSec <= 3600 &&
+        data.autoSaved is bool &&
+        data.locked is bool &&
+        data.savedAt is timestamp &&
+        (!('awardedMarks' in data) || data.awardedMarks == null || (data.awardedMarks is number && data.awardedMarks >= -10 && data.awardedMarks <= 100)) &&
+        (!('isCorrect' in data) || data.isCorrect == null || data.isCorrect is bool) &&
+        isStr(data.evaluatorComment, 0, 500) &&
+        isStr(data.evaluatedBy, 0, 160);
+    }
+
+    function isValidResult(data) {
+      return data.keys().hasAll([
+          'attemptId', 'examId', 'examTitle', 'applicantId', 'applicantName',
+          'normalizedMobile', 'ownerUid', 'isTestMode',
+          'totalQuestions', 'correctAnswers', 'incorrectAnswers', 'unansweredQuestions',
+          'objectiveMarks', 'writtenMarks', 'typingMarks', 'negativeDeduction',
+          'totalMarks', 'obtainedMarks', 'percentage', 'passed', 'passMarks',
+          'durationSec', 'violationCount', 'manualReviewPending',
+          'selectionStatus', 'isPublished', 'evaluatedAt', 'evaluatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'attemptId', 'examId', 'examTitle', 'applicantId', 'applicantName',
+          'normalizedMobile', 'ownerUid', 'educationSummary', 'latestEducation', 'isTestMode',
+          'totalQuestions', 'correctAnswers', 'incorrectAnswers', 'unansweredQuestions',
+          'objectiveMarks', 'writtenMarks', 'typingMarks', 'negativeDeduction',
+          'totalMarks', 'obtainedMarks', 'percentage', 'passed', 'passMarks',
+          'durationSec', 'violationCount', 'typingWpm', 'typingAccuracy',
+          'manualReviewPending', 'selectionStatus', 'isPublished',
+          'evaluatedAt', 'evaluatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.attemptId) &&
+        isValidId(data.examId) &&
+        isStr(data.examTitle, 1, 240) &&
+        isValidId(data.applicantId) &&
+        isStr(data.applicantName, 1, 160) &&
+        isValidMobile(data.normalizedMobile) &&
+        isValidId(data.ownerUid) &&
+        isOptStr(data, 'educationSummary', 250) &&
+        isOptStr(data, 'latestEducation', 120) &&
+        data.isTestMode is bool &&
+        data.totalQuestions is number && data.totalQuestions >= 0 && data.totalQuestions <= 150 &&
+        data.correctAnswers is number && data.correctAnswers >= 0 && data.correctAnswers <= 150 &&
+        data.incorrectAnswers is number && data.incorrectAnswers >= 0 && data.incorrectAnswers <= 150 &&
+        data.unansweredQuestions is number && data.unansweredQuestions >= 0 && data.unansweredQuestions <= 150 &&
+        data.objectiveMarks is number && data.objectiveMarks >= -500 && data.objectiveMarks <= 5000 &&
+        data.writtenMarks is number && data.writtenMarks >= 0 && data.writtenMarks <= 5000 &&
+        data.typingMarks is number && data.typingMarks >= 0 && data.typingMarks <= 5000 &&
+        data.negativeDeduction is number && data.negativeDeduction >= 0 && data.negativeDeduction <= 500 &&
+        data.totalMarks is number && data.totalMarks >= 0 && data.totalMarks <= 5000 &&
+        data.obtainedMarks is number && data.obtainedMarks >= -500 && data.obtainedMarks <= 5000 &&
+        data.percentage is number && data.percentage >= 0 && data.percentage <= 100 &&
+        data.passed is bool &&
+        data.passMarks is number && data.passMarks >= 0 && data.passMarks <= 5000 &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400 &&
+        data.violationCount is number && data.violationCount >= 0 && data.violationCount <= 2000 &&
+        (!('typingWpm' in data) || (data.typingWpm is number && data.typingWpm >= 0 && data.typingWpm <= 400)) &&
+        (!('typingAccuracy' in data) || (data.typingAccuracy is number && data.typingAccuracy >= 0 && data.typingAccuracy <= 100)) &&
+        data.manualReviewPending is bool &&
+        data.selectionStatus in ['pending', 'selected', 'waiting', 'not_selected'] &&
+        data.isPublished is bool &&
+        data.evaluatedAt is timestamp &&
+        isStr(data.evaluatedBy, 1, 160) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidViolationLog(data) {
+      return data.keys().hasAll([
+          'attemptId', 'examId', 'applicantId', 'ownerUid', 'isTestMode',
+          'eventType', 'details', 'questionIndex', 'violationNumber', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'attemptId', 'examId', 'applicantId', 'applicantName', 'normalizedMobile',
+          'ownerUid', 'isTestMode', 'eventType', 'details', 'questionIndex',
+          'violationNumber', 'timestamp'
+        ]) &&
+        isValidId(data.attemptId) &&
+        isValidId(data.examId) &&
+        isValidId(data.applicantId) &&
+        isOptStr(data, 'applicantName', 160) &&
+        (!('normalizedMobile' in data) || isValidMobile(data.normalizedMobile)) &&
+        isValidId(data.ownerUid) &&
+        data.isTestMode is bool &&
+        data.eventType in [
+          'tab_switch', 'visibility_hidden', 'window_blur', 'fullscreen_exit',
+          'copy_attempt', 'paste_attempt', 'cut_attempt', 'right_click',
+          'page_refresh', 'reconnect', 'exam_started', 'exam_submitted',
+          'auto_submitted', 'disqualified'
+        ] &&
+        isStr(data.details, 0, 500) &&
+        data.questionIndex is number && data.questionIndex >= 0 && data.questionIndex <= 150 &&
+        data.violationNumber is number && data.violationNumber >= 0 && data.violationNumber <= 2000 &&
+        data.timestamp is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'action', 'actorUid', 'actorEmail', 'targetType', 'targetId', 'reason', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'action', 'actorUid', 'actorEmail', 'targetType', 'targetId', 'reason', 'metadata', 'timestamp'
+        ]) &&
+        isStr(data.action, 2, 100) &&
+        isValidId(data.actorUid) &&
+        isStr(data.actorEmail, 3, 160) &&
+        isStr(data.targetType, 2, 80) &&
+        isStr(data.targetId, 1, 160) &&
+        isStr(data.reason, 0, 500) &&
+        isOptStr(data, 'metadata', 1000) &&
+        data.timestamp is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // Safe startup connectivity probe
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // 1. System Settings (non-PII portal settings readable on main doc)
+    match /systemSettings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'main' || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isValidSystemSettings(incoming()) &&
+        incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(settingId) && isValidSystemSettings(incoming()) &&
+        incoming().updatedAt == request.time && isAdmin();
+      allow delete: if false;
+    }
+
+    // 2. Authorized Admins
+    match /adminUsers/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().uid == uid && incoming().createdAt == request.time && isAdmin();
+      allow update: if isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt && isAdmin();
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    // 3. Unique Mobile Registration Locks (atomic duplicate prevention; zero enumeration)
+    match /mobileLocks/{normalizedMobile} {
+      allow get: if isValidMobile(normalizedMobile) && isVerifiedUser() &&
+        (isAdmin() || (resource != null && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidMobile(normalizedMobile) &&
+        isValidMobileLock(incoming()) &&
+        incoming().normalizedMobile == normalizedMobile &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/applicants/$(incoming().applicantId));
+      allow update: if false;
+      allow delete: if isValidMobile(normalizedMobile) && isAdmin();
+    }
+
+    // 4. Applicants (PII strictly isolated to owner or admin)
+    match /applicants/{applicantId} {
+      allow get: if isValidId(applicantId) && isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(applicantId) &&
+        isValidApplicant(incoming()) &&
+        incoming().applicantId == applicantId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/mobileLocks/$(incoming().normalizedMobile));
+      allow update: if isVerifiedUser() &&
+        isValidId(applicantId) &&
+        isValidApplicant(incoming()) &&
+        incoming().applicantId == existing().applicantId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().normalizedMobile == existing().normalizedMobile &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['hasPhoto', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(applicantId) && isAdmin();
+
+      // Isolated Passport Photo subcollection (Master Gate checks parent applicant)
+      match /private/{docId} {
+        allow get: if isValidId(applicantId) && docId == 'photo' && isVerifiedUser() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/applicants/$(applicantId)).data.ownerUid == request.auth.uid
+        );
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(applicantId) &&
+          docId == 'photo' &&
+          isValidApplicantPhoto(incoming()) &&
+          incoming().applicantId == applicantId &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/applicants/$(applicantId)) &&
+          get(/databases/$(database)/documents/applicants/$(applicantId)).data.ownerUid == request.auth.uid;
+        allow update: if isVerifiedUser() &&
+          isValidId(applicantId) &&
+          docId == 'photo' &&
+          isValidApplicantPhoto(incoming()) &&
+          incoming().applicantId == existing().applicantId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              existing().ownerUid == request.auth.uid &&
+              get(/databases/$(database)/documents/applicants/$(applicantId)).data.ownerUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['photoDataUrl', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(applicantId) && docId == 'photo' && isAdmin();
+      }
+    }
+
+    // 5. Publicly Renderable Questions (ZERO correct answers stored here)
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId) && isVerifiedUser() &&
+        (existing().enabled == true || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (existing().enabled == true || isAdmin());
+      allow create: if isValidId(questionId) && isValidQuestion(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(questionId) && isValidQuestion(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isValidId(questionId) && isAdmin();
+    }
+
+    // 6. Isolated Answer Keys (STRICTLY ADMIN-ONLY)
+    match /questionKeys/{questionId} {
+      allow get: if isValidId(questionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(questionId) && isValidQuestionKey(incoming()) &&
+        incoming().questionId == questionId &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(questionId) && isValidQuestionKey(incoming()) &&
+        incoming().questionId == existing().questionId &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isValidId(questionId) && isAdmin();
+    }
+
+    // 7. Examinations
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && isVerifiedUser() &&
+        (existing().isActive == true || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (existing().isActive == true || isAdmin());
+      allow create: if isValidId(examId) && isValidExam(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(examId) && isValidExam(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isValidId(examId) && isAdmin();
+    }
+
+    // 8. One Mobile Number, One Exam Attempt Atomic Locks
+    match /examAttemptLocks/{lockId} {
+      allow get: if isValidId(lockId) && isVerifiedUser() &&
+        (isAdmin() || (resource != null && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(lockId) &&
+        isValidExamAttemptLock(incoming()) &&
+        lockId == (incoming().examId + '_' + incoming().normalizedMobile) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/exams/$(incoming().examId)) &&
+        get(/databases/$(database)/documents/exams/$(incoming().examId)).data.isActive == true &&
+        exists(/databases/$(database)/documents/applicants/$(incoming().applicantId)) &&
+        get(/databases/$(database)/documents/applicants/$(incoming().applicantId)).data.ownerUid == request.auth.uid &&
+        get(/databases/$(database)/documents/applicants/$(incoming().applicantId)).data.normalizedMobile == incoming().normalizedMobile &&
+        get(/databases/$(database)/documents/applicants/$(incoming().applicantId)).data.status in ['approved', 'shortlisted'] &&
+        existsAfter(/databases/$(database)/documents/examAttempts/$(incoming().attemptId));
+      allow update: if false;
+      allow delete: if isValidId(lockId) && isAdmin();
+    }
+
+    // 9. Examination Attempts (Server timestamps, monotonic violations, terminal state locking)
+    match /examAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(attemptId) &&
+        isValidExamAttempt(incoming()) &&
+        incoming().attemptId == attemptId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().status == 'in_progress' &&
+        incoming().currentQuestionIndex == 0 &&
+        incoming().answeredCount == 0 &&
+        incoming().tabSwitchCount == 0 &&
+        incoming().fullscreenExitCount == 0 &&
+        incoming().copyAttemptCount == 0 &&
+        incoming().refreshCount == 0 &&
+        incoming().totalViolations == 0 &&
+        incoming().evaluated == false &&
+        incoming().startedAt == request.time &&
+        incoming().currentQuestionStartedAt == request.time &&
+        incoming().lastHeartbeatAt == request.time &&
+        (!('submittedAt' in incoming()) || incoming().submittedAt == null) &&
+        exists(/databases/$(database)/documents/exams/$(incoming().examId)) && (
+          // Test Exam Mode: Admin only
+          (incoming().isTestMode == true && isAdmin()) ||
+          // Live Exam Mode: Verified approved applicant + atomic examAttemptLock
+          (
+            incoming().isTestMode == false &&
+            get(/databases/$(database)/documents/exams/$(incoming().examId)).data.isActive == true &&
+            exists(/databases/$(database)/documents/applicants/$(incoming().applicantId)) &&
+            get(/databases/$(database)/documents/applicants/$(incoming().applicantId)).data.ownerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/applicants/$(incoming().applicantId)).data.normalizedMobile == incoming().normalizedMobile &&
+            get(/databases/$(database)/documents/applicants/$(incoming().applicantId)).data.status in ['approved', 'shortlisted'] &&
+            existsAfter(/databases/$(database)/documents/examAttemptLocks/$(incoming().examId + '_' + incoming().normalizedMobile))
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(attemptId) &&
+        isValidExamAttempt(incoming()) &&
+        incoming().attemptId == existing().attemptId &&
+        incoming().examId == existing().examId &&
+        incoming().applicantId == existing().applicantId &&
+        incoming().normalizedMobile == existing().normalizedMobile &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().isTestMode == existing().isTestMode &&
+        incoming().startedAt == existing().startedAt &&
+        incoming().questionOrder == existing().questionOrder && (
+          isAdmin() || (
+            // Terminal State Lock: candidates cannot modify submitted/disqualified attempts
+            existing().ownerUid == request.auth.uid &&
+            existing().status in ['in_progress', 'warning'] &&
+            incoming().evaluated == existing().evaluated &&
+            incoming().lastHeartbeatAt == request.time &&
+            incoming().tabSwitchCount >= existing().tabSwitchCount &&
+            incoming().fullscreenExitCount >= existing().fullscreenExitCount &&
+            incoming().copyAttemptCount >= existing().copyAttemptCount &&
+            incoming().refreshCount >= existing().refreshCount &&
+            incoming().totalViolations >= existing().totalViolations &&
+            incoming().currentQuestionIndex >= existing().currentQuestionIndex &&
+            (
+              // Action A: Heartbeat / Connection / Reconnect / Refresh tracking
+              (
+                incoming().status == existing().status &&
+                incoming().currentQuestionIndex == existing().currentQuestionIndex &&
+                incoming().currentQuestionStartedAt == existing().currentQuestionStartedAt &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'lastHeartbeatAt', 'connectionStatus', 'refreshCount', 'durationSec', 'answeredCount'
+                ])
+              ) ||
+              // Action B: Advance to next question (strict server timestamp, cannot clear warning status)
+              (
+                incoming().status == existing().status &&
+                incoming().currentQuestionIndex > existing().currentQuestionIndex &&
+                incoming().currentQuestionStartedAt == request.time &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'currentQuestionIndex', 'currentQuestionStartedAt', 'answeredCount', 'lastHeartbeatAt', 'durationSec'
+                ])
+              ) ||
+              // Action C: Record anti-cheating violation warning
+              (
+                incoming().status in ['in_progress', 'warning'] &&
+                incoming().currentQuestionIndex == existing().currentQuestionIndex &&
+                incoming().currentQuestionStartedAt == existing().currentQuestionStartedAt &&
+                incoming().totalViolations > existing().totalViolations &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'tabSwitchCount', 'fullscreenExitCount', 'copyAttemptCount',
+                  'totalViolations', 'lastHeartbeatAt', 'durationSec'
+                ])
+              ) ||
+              // Action D: Finalize / Submit / Auto-Submit / Disqualify
+              (
+                incoming().status in ['submitted', 'auto_submitted', 'disqualified'] &&
+                incoming().submittedAt == request.time &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'submittedAt', 'answeredCount', 'lastHeartbeatAt', 'durationSec',
+                  'tabSwitchCount', 'fullscreenExitCount', 'copyAttemptCount', 'totalViolations', 'connectionStatus'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(attemptId) && isAdmin();
+    }
+
+    // 10. Candidate Answers (Grading fields protected, locked answers immutable)
+    match /answers/{answerDocId} {
+      allow get: if isValidId(answerDocId) && isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(answerDocId) &&
+        isValidAnswer(incoming()) &&
+        answerDocId == (incoming().attemptId + '_' + incoming().questionId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().savedAt == request.time &&
+        (!('awardedMarks' in incoming()) || incoming().awardedMarks == null) &&
+        (!('isCorrect' in incoming()) || incoming().isCorrect == null) &&
+        incoming().evaluatorComment == '' &&
+        incoming().evaluatedBy == '' &&
+        exists(/databases/$(database)/documents/examAttempts/$(incoming().attemptId)) &&
+        get(/databases/$(database)/documents/examAttempts/$(incoming().attemptId)).data.ownerUid == request.auth.uid &&
+        get(/databases/$(database)/documents/examAttempts/$(incoming().attemptId)).data.status in ['in_progress', 'warning'];
+      allow update: if isVerifiedUser() &&
+        isValidId(answerDocId) &&
+        isValidAnswer(incoming()) &&
+        incoming().attemptId == existing().attemptId &&
+        incoming().examId == existing().examId &&
+        incoming().questionId == existing().questionId &&
+        incoming().applicantId == existing().applicantId &&
+        incoming().ownerUid == existing().ownerUid && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid &&
+            existing().locked == false &&
+            incoming().savedAt == request.time &&
+            (!('awardedMarks' in incoming()) || incoming().awardedMarks == null) &&
+            (!('isCorrect' in incoming()) || incoming().isCorrect == null) &&
+            incoming().evaluatorComment == '' &&
+            incoming().evaluatedBy == '' &&
+            get(/databases/$(database)/documents/examAttempts/$(existing().attemptId)).data.status in ['in_progress', 'warning'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'responseText', 'selectedOption', 'typingStats', 'timeSpentSec', 'autoSaved', 'locked', 'savedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(answerDocId) && isAdmin();
+    }
+
+    // 11. Official Results (Strictly Admin write; candidate sees own ONLY when published)
+    match /results/{attemptId} {
+      allow get: if isValidId(attemptId) && isVerifiedUser() && (
+        isAdmin() ||
+        (existing().ownerUid == request.auth.uid && existing().isPublished == true && existing().isTestMode == false)
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        (existing().ownerUid == request.auth.uid && existing().isPublished == true && existing().isTestMode == false)
+      );
+      allow create: if isValidId(attemptId) && isValidResult(incoming()) &&
+        incoming().attemptId == attemptId &&
+        incoming().evaluatedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(attemptId) && isValidResult(incoming()) &&
+        incoming().attemptId == existing().attemptId &&
+        incoming().evaluatedAt == existing().evaluatedAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isValidId(attemptId) && isAdmin();
+    }
+
+    // 12. Immutable Examination Violation & Activity Logs
+    match /violationLogs/{logId} {
+      allow get: if isValidId(logId) && isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidViolationLog(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().timestamp == request.time &&
+        exists(/databases/$(database)/documents/examAttempts/$(incoming().attemptId)) &&
+        get(/databases/$(database)/documents/examAttempts/$(incoming().attemptId)).data.ownerUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // 13. Immutable Administrative Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().timestamp == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
