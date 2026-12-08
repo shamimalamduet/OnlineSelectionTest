@@ -64,7 +64,7 @@ export function LiveMonitoringPanel({
   questions,
   onRefresh,
 }: LiveMonitoringPanelProps) {
-  const { authReady, user, isAdmin, notify } = useApp();
+  const { authReady, firebaseAdminReady, notify } = useApp();
 
   const [liveAttempts, setLiveAttempts] = useState<ExamAttempt[]>([]);
   const [selectedExamId, setSelectedExamId] = useState<string>('all');
@@ -81,7 +81,10 @@ export function LiveMonitoringPanel({
 
   // Real-time Firestore listener for LIVE attempts only (never test mode)
   useEffect(() => {
-    if (!authReady || !user || !isAdmin) return;
+    if (!authReady || !firebaseAdminReady) {
+      setLiveAttempts([]);
+      return;
+    }
     const q = query(
       collection(db, 'examAttempts'),
       where('isTestMode', '==', false),
@@ -97,7 +100,7 @@ export function LiveMonitoringPanel({
       (err) => handleFirestoreError(err, OperationType.LIST, 'examAttempts')
     );
     return unsub;
-  }, [authReady, user, isAdmin]);
+  }, [authReady, firebaseAdminReady]);
 
   // 1-second local UI countdown tick for live remaining times
   useEffect(() => {

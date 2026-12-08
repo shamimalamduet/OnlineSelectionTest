@@ -10,7 +10,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { db, isQuotaExceededError } from '../lib/firebase';
+import { db, isEmbeddedInIframe, isQuotaExceededError } from '../lib/firebase';
 import { FORM_THEME_PRESETS } from '../lib/formConfig';
 import {
   compressPassportPhoto,
@@ -39,6 +39,7 @@ import {
   type TriSkillOption,
   type YesNoOption,
 } from '../types';
+import { GoogleAuthErrorAlert } from './GoogleAuthErrorAlert';
 import { PrintableApplicationSummary } from './PrintableApplicationSummary';
 
 interface StudentRegistrationFormProps {
@@ -80,8 +81,17 @@ export function StudentRegistrationForm({
   formId,
   formTitle,
 }: StudentRegistrationFormProps) {
-  const { user, settings, formConfig: liveFormConfig, notify, loginWithGoogle, setQuotaExceeded } =
-    useApp();
+  const {
+    user,
+    settings,
+    formConfig: liveFormConfig,
+    notify,
+    googleAuthLoading,
+    lastGoogleAuthError,
+    clearGoogleAuthError,
+    loginWithGoogle,
+    setQuotaExceeded,
+  } = useApp();
 
   const isPreview = Boolean(previewConfig);
   const cfg = previewConfig || customConfig || liveFormConfig;
@@ -206,7 +216,9 @@ export function StudentRegistrationForm({
     );
   }
 
-  if (!isPreview && !user) {
+  if (!isPreview && (!user || !user.emailVerified)) {
+    const inIframe = isEmbeddedInIframe();
+    const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
     return (
       <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center">
         <h2 className={`text-xl font-bold mb-2 ${theme.headingText}`}>
@@ -216,7 +228,7 @@ export function StudentRegistrationForm({
           আপনার আবেদনপত্র, প্রবেশপত্র এবং অনলাইন বাছাই পরীক্ষার নিরাপত্তা নিশ্চিত করতে Google
           অ্যাকাউন্টের মাধ্যমে সাইন-ইন করে ফরম পূরণ করুন।
         </p>
-        <div className="flex items-center justify-center gap-3">
+        <div className="flex flex-wrap items-center justify-center gap-3">
           {onCancel && (
             <button
               type="button"
@@ -228,12 +240,33 @@ export function StudentRegistrationForm({
           )}
           <button
             type="button"
+            disabled={googleAuthLoading}
             onClick={() => void loginWithGoogle()}
-            className={`px-6 py-2.5 text-sm font-semibold text-white rounded-lg transition-colors ${theme.primaryBg} ${theme.primaryBgHover}`}
+            className={`inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white rounded-lg transition-colors disabled:opacity-60 ${theme.primaryBg} ${theme.primaryBgHover}`}
           >
-            Google দিয়ে লগইন করুন
+            {googleAuthLoading && (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+            )}
+            {googleAuthLoading ? 'Google লগইন চালু হচ্ছে...' : 'Google দিয়ে লগইন করুন'}
           </button>
         </div>
+
+        <GoogleAuthErrorAlert error={lastGoogleAuthError} onDismiss={clearGoogleAuthError} />
+
+        {inIframe && !lastGoogleAuthError && currentUrl && (
+          <p className="mt-5 text-xs text-slate-500">
+            পপ-আপ না খুললে{' '}
+            <a
+              href={currentUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[#0F294A] underline hover:text-[#173B66]"
+            >
+              নতুন ট্যাবে পোর্টালটি খুলে
+            </a>{' '}
+            লগইন করুন।
+          </p>
+        )}
       </div>
     );
   }

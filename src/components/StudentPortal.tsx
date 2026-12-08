@@ -34,6 +34,7 @@ import {
   type ResultDoc,
 } from '../types';
 import { formatDateBn, isSafeImageSrc, toBnDigits } from '../lib/utils';
+import { GoogleAuthErrorAlert } from './GoogleAuthErrorAlert';
 import { StudentRegistrationForm } from './StudentRegistrationForm';
 import { PrintableApplicationSummary } from './PrintableApplicationSummary';
 import { PrintableResultCard } from './PrintableResultCard';
@@ -54,6 +55,9 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
     settings,
     formConfig,
     registrationForms,
+    googleAuthLoading,
+    lastGoogleAuthError,
+    clearGoogleAuthError,
     loginWithGoogle,
     logout,
     setQuotaExceeded,
@@ -228,8 +232,9 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
             </button>
             <button
               type="button"
+              disabled={googleAuthLoading}
               onClick={async () => {
-                if (!user) {
+                if (!user || !user.emailVerified) {
                   const u = await loginWithGoogle();
                   if (u) setView('dashboard');
                 } else {
@@ -255,7 +260,7 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
 
           {/* Zone 3: Single Primary Action */}
           <div className="shrink-0">
-            {user ? (
+            {user && user.emailVerified ? (
               <button
                 type="button"
                 onClick={() => setView('dashboard')}
@@ -266,10 +271,11 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
             ) : (
               <button
                 type="button"
+                disabled={googleAuthLoading}
                 onClick={() => void loginWithGoogle()}
-                className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66] transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                লগইন করুন
+                {googleAuthLoading ? 'অপেক্ষা করুন...' : 'লগইন করুন'}
               </button>
             )}
           </div>
@@ -610,7 +616,7 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
 
         {view === 'dashboard' && (
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-            {!user ? (
+            {!user || !user.emailVerified ? (
               <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center">
                 <h2 className="text-xl font-bold text-[#0F294A] mb-2">আবেদনকারী পোর্টাল লগইন</h2>
                 <p className="text-sm text-slate-600 mb-6">
@@ -619,11 +625,19 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
                 </p>
                 <button
                   type="button"
+                  disabled={googleAuthLoading}
                   onClick={() => void loginWithGoogle()}
-                  className="px-6 py-2.5 bg-[#0F294A] text-white text-sm font-semibold rounded-lg hover:bg-[#173B66]"
+                  className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-[#0F294A] text-white text-sm font-semibold rounded-lg hover:bg-[#173B66] disabled:opacity-60"
                 >
-                  Google দিয়ে লগইন করুন
+                  {googleAuthLoading && (
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                  )}
+                  {googleAuthLoading ? 'Google লগইন চালু হচ্ছে...' : 'Google দিয়ে লগইন করুন'}
                 </button>
+                <GoogleAuthErrorAlert
+                  error={lastGoogleAuthError}
+                  onDismiss={clearGoogleAuthError}
+                />
               </div>
             ) : (
               <>

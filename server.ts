@@ -146,6 +146,130 @@ const OTP_SECRET =
     ? process.env.OTP_HMAC_SECRET
     : crypto.randomBytes(32).toString('hex');
 
+// Session signing key for custom server-verified Admin Email+Password Bearer tokens
+const ADMIN_SESSION_SECRET =
+  process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.length >= 16
+    ? process.env.ADMIN_SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+
+interface ClaimedAdminCredential {
+  email: string;
+  salt: string;
+  hashHex: string;
+  claimedAt: number;
+}
+
+interface VerifiedAdminSession {
+  jti: string;
+  email: string;
+  role: 'super_admin';
+  mode: 'env' | 'claimed';
+  exp: number;
+}
+
+let claimedAdminCred: ClaimedAdminCredential | null = null;
+const revokedAdminJtis = new Map<string, number>();
+
+function getConfiguredAdminEmail(): string {
+  const fromEnv = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  return fromEnv && fromEnv.includes('@') ? fromEnv : BOOTSTRAPPED_ADMIN_EMAIL;
+}
+
+function getEnvAdminPassword(): string {
+  return process.env.ADMIN_PASSWORD?.trim() || '';
+}
+
+function hashPasswordScrypt(password: string, salt: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, { N: 16384, r: 8, p: 1 }, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey.toString('hex'));
+    });
+  });
+}
+
+function timingSafeCompareStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    // Compare against dummy buffer of equal length to keep timing uniform
+    crypto.timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function verifyPasswordScrypt(password: string, salt: string, expectedHex: string): Promise<boolean> {
+  const actualHex = await hashPasswordScrypt(password, salt);
+  const actualBuf = Buffer.from(actualHex, 'hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function signAdminSessionToken(email: string, mode: 'env' | 'claimed'): { token: string; exp: number; jti: string } {
+  const now = Date.now();
+  const exp = now + ADMIN_SESSION_TTL_MS;
+  const jti = crypto.randomBytes(16).toString('hex');
+  const payload = {
+    typ: 'admin_session_v1',
+    jti,
+    email: email.toLowerCase(),
+    role: 'super_admin' as const,
+    mode,
+    iat: now,
+    exp,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  return { token: `adm.${payloadB64}.${sigB64}`, exp, jti };
+}
+
+function verifyAdminSessionToken(rawToken: string): VerifiedAdminSession | null {
+  if (!rawToken.startsWith('adm.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  if (!timingSafeCompareStrings(sigB64, expectedSig)) return null;
+
+  const parsed = decodeBase64UrlJson<{
+    typ?: string;
+    jti?: string;
+    email?: string;
+    role?: string;
+    mode?: string;
+    exp?: number;
+  }>(payloadB64);
+
+  if (!parsed || parsed.typ !== 'admin_session_v1') return null;
+  if (!parsed.jti || !parsed.email || parsed.role !== 'super_admin') return null;
+  if (parsed.mode !== 'env' && parsed.mode !== 'claimed') return null;
+  if (typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+  if (revokedAdminJtis.has(parsed.jti)) return null;
+
+  // If an env password is configured, revoke/reject older claimed-mode tokens
+  if (getEnvAdminPassword() && parsed.mode !== 'env') return null;
+
+  return {
+    jti: parsed.jti,
+    email: parsed.email.toLowerCase(),
+    role: 'super_admin',
+    mode: parsed.mode,
+    exp: parsed.exp,
+  };
+}
+
 interface OtpRecord {
   hash: string;
   salt: string;
@@ -195,16 +319,34 @@ function checkRateLimit(key: string, maxRequests: number, windowMs: number): boo
   return true;
 }
 
-// Periodically purge expired OTP records and rate-limit buckets
+// Periodically purge expired OTP records, revoked admin session JTIs, and rate-limit buckets
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of otpStore.entries()) {
     if (now > v.expiresAt) otpStore.delete(k);
   }
+  for (const [k, exp] of revokedAdminJtis.entries()) {
+    if (now > exp) revokedAdminJtis.delete(k);
+  }
   for (const [k, v] of rateLimits.entries()) {
     if (now > v.resetAt) rateLimits.delete(k);
   }
 }, 60_000).unref();
+
+const adminEmailPasswordSchema = z.object({
+  email: z.string().trim().email().max(160),
+  password: z.string().min(6).max(128),
+});
+
+const adminSetupSchema = z.object({
+  email: z.string().trim().email().max(160),
+  password: z.string().min(8).max(128),
+});
+
+const adminChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(8).max(128),
+});
 
 const otpRequestSchema = z.object({
   mobile: z.string().min(10).max(25),
@@ -296,28 +438,35 @@ async function createServer() {
         return;
       }
 
-      let verified: VerifiedFirebaseToken | null = null;
-      try {
-        verified = await verifyFirebaseIdToken(rawToken);
-      } catch {
-        res.status(503).json({ error: 'অথেনটিকেশন যাচাই সেবায় সাময়িক সমস্যা হয়েছে।' });
-        return;
-      }
-      if (!verified) {
-        res.status(401).json({ error: 'সেশনের মেয়াদ শেষ বা অবৈধ। পুনরায় লগইন করুন।' });
-        return;
-      }
+      let rateActorKey = '';
+      const adminSess = verifyAdminSessionToken(rawToken);
+      if (adminSess) {
+        rateActorKey = `adm:${adminSess.email}`;
+      } else {
+        let verified: VerifiedFirebaseToken | null = null;
+        try {
+          verified = await verifyFirebaseIdToken(rawToken);
+        } catch {
+          res.status(503).json({ error: 'অথেনটিকেশন যাচাই সেবায় সাময়িক সমস্যা হয়েছে।' });
+          return;
+        }
+        if (!verified) {
+          res.status(401).json({ error: 'সেশনের মেয়াদ শেষ বা অবৈধ। পুনরায় লগইন করুন।' });
+          return;
+        }
 
-      const isAdmin = await verifyCallerIsAdmin(verified, rawToken);
-      if (!isAdmin) {
-        res.status(403).json({ error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন এই এআই মডিউল ব্যবহার করতে পারবেন।' });
-        return;
+        const isAdmin = await verifyCallerIsAdmin(verified, rawToken);
+        if (!isAdmin) {
+          res.status(403).json({ error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন এই এআই মডিউল ব্যবহার করতে পারবেন।' });
+          return;
+        }
+        rateActorKey = `fb:${verified.uid}`;
       }
 
       const clientIp = req.ip || 'unknown';
       if (
         !checkRateLimit(`ai_q_ip:${clientIp}`, 20, 10 * 60_000) ||
-        !checkRateLimit(`ai_q_uid:${verified.uid}`, 15, 10 * 60_000)
+        !checkRateLimit(`ai_q_actor:${rateActorKey}`, 15, 10 * 60_000)
       ) {
         res.status(429).json({
           error: 'অতিরিক্ত এআই অনুরোধ পাঠানো হয়েছে। কয়েক মিনিট পর আবার চেষ্টা করুন।',
@@ -653,6 +802,239 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
       serverTimeMs: Date.now(),
       iso: new Date().toISOString(),
     });
+  });
+
+  // ==================== SERVER-SIDE ADMIN EMAIL+PASSWORD AUTH ====================
+
+  app.get('/api/admin/auth/status', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const hasEnv = Boolean(getEnvAdminPassword());
+    const mode: 'env' | 'claimed' | 'unconfigured' = hasEnv
+      ? 'env'
+      : claimedAdminCred
+        ? 'claimed'
+        : 'unconfigured';
+    res.json({
+      configured: mode !== 'unconfigured',
+      mode,
+      adminEmail: getConfiguredAdminEmail(),
+    });
+  });
+
+  // One-time first-run bootstrap claim (locks immediately after first claim or when ADMIN_PASSWORD env is set)
+  app.post('/api/admin/auth/setup', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (getEnvAdminPassword() || claimedAdminCred) {
+      res.status(403).json({
+        error: 'অ্যাডমিন পাসওয়ার্ড ইতিমধ্যেই কনফিগার করা আছে। অনুগ্রহ করে লগইন করুন।',
+      });
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`adm_setup_ip:${clientIp}`, 8, 15 * 60_000)) {
+      res.status(429).json({
+        error: 'অতিরিক্ত চেষ্টা করা হয়েছে। ১৫ মিনিট পর আবার চেষ্টা করুন।',
+      });
+      return;
+    }
+
+    const parsed = adminSetupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'সঠিক ই-মেইল এবং কমপক্ষে ৮ অক্ষরের শক্তিশালী পাসওয়ার্ড প্রদান করুন।',
+      });
+      return;
+    }
+
+    const expectedEmail = getConfiguredAdminEmail();
+    const submittedEmail = parsed.data.email.trim().toLowerCase();
+    if (!timingSafeCompareStrings(submittedEmail, expectedEmail)) {
+      res.status(403).json({
+        error: `শুধুমাত্র অনুমোদিত অ্যাডমিন ই-মেইল (${expectedEmail}) দিয়ে প্রাথমিক পাসওয়ার্ড সেট করা যাবে।`,
+      });
+      return;
+    }
+
+    try {
+      const salt = crypto.randomBytes(16).toString('hex');
+      const hashHex = await hashPasswordScrypt(parsed.data.password, salt);
+      // Re-check atomically after async scrypt in case of concurrent requests
+      if (getEnvAdminPassword() || claimedAdminCred) {
+        res.status(403).json({
+          error: 'অ্যাডমিন পাসওয়ার্ড ইতিমধ্যেই কনফিগার করা হয়েছে। অনুগ্রহ করে লগইন করুন।',
+        });
+        return;
+      }
+      claimedAdminCred = {
+        email: expectedEmail,
+        salt,
+        hashHex,
+        claimedAt: Date.now(),
+      };
+      const session = signAdminSessionToken(expectedEmail, 'claimed');
+      res.status(201).json({
+        token: session.token,
+        email: expectedEmail,
+        role: 'super_admin',
+        mode: 'claimed',
+        expiresAt: session.exp,
+      });
+    } catch {
+      res.status(500).json({ error: 'পাসওয়ার্ড সংরক্ষণে সমস্যা হয়েছে। আবার চেষ্টা করুন।' });
+    }
+  });
+
+  app.post('/api/admin/auth/login', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const envPassword = getEnvAdminPassword();
+    if (!envPassword && !claimedAdminCred) {
+      res.status(409).json({
+        code: 'SETUP_REQUIRED',
+        error: 'প্রথমে অ্যাডমিন পাসওয়ার্ড সেট করুন অথবা সার্ভারের Secrets-এ ADMIN_PASSWORD যুক্ত করুন।',
+      });
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    const parsed = adminEmailPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'সঠিক ই-মেইল ও পাসওয়ার্ড প্রদান করুন।' });
+      return;
+    }
+
+    const submittedEmail = parsed.data.email.trim().toLowerCase();
+    if (
+      !checkRateLimit(`adm_login_ip:${clientIp}`, 12, 15 * 60_000) ||
+      !checkRateLimit(`adm_login_email:${submittedEmail}`, 8, 15 * 60_000)
+    ) {
+      res.status(429).json({
+        error: 'অতিরিক্ত ভুল লগইন চেষ্টা করা হয়েছে। ১৫ মিনিট পর আবার চেষ্টা করুন।',
+      });
+      return;
+    }
+
+    const expectedEmail = getConfiguredAdminEmail();
+    const emailMatches = timingSafeCompareStrings(submittedEmail, expectedEmail);
+
+    let passwordMatches = false;
+    let mode: 'env' | 'claimed' = 'claimed';
+    try {
+      if (envPassword) {
+        mode = 'env';
+        // Hash both inputs with a per-request salt using scrypt for uniform timing
+        const compareSalt = crypto.randomBytes(16).toString('hex');
+        const [aHex, bHex] = await Promise.all([
+          hashPasswordScrypt(parsed.data.password, compareSalt),
+          hashPasswordScrypt(envPassword, compareSalt),
+        ]);
+        passwordMatches = crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
+      } else if (claimedAdminCred) {
+        mode = 'claimed';
+        passwordMatches = await verifyPasswordScrypt(
+          parsed.data.password,
+          claimedAdminCred.salt,
+          claimedAdminCred.hashHex,
+        );
+      }
+    } catch {
+      res.status(500).json({ error: 'লগইন যাচাইয়ে সাময়িক সমস্যা হয়েছে। আবার চেষ্টা করুন।' });
+      return;
+    }
+
+    if (!emailMatches || !passwordMatches) {
+      res.status(401).json({ error: 'ই-মেইল অথবা পাসওয়ার্ড সঠিক নয়।' });
+      return;
+    }
+
+    const session = signAdminSessionToken(expectedEmail, mode);
+    res.json({
+      token: session.token,
+      email: expectedEmail,
+      role: 'super_admin',
+      mode,
+      expiresAt: session.exp,
+    });
+  });
+
+  app.get('/api/admin/auth/me', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyAdminSessionToken(token);
+    if (!session) {
+      res.status(401).json({ error: 'অ্যাডমিন সেশনের মেয়াদ শেষ বা অবৈধ।' });
+      return;
+    }
+    res.json({
+      email: session.email,
+      role: session.role,
+      mode: session.mode,
+      expiresAt: session.exp,
+    });
+  });
+
+  app.post('/api/admin/auth/change-password', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyAdminSessionToken(token);
+    if (!session) {
+      res.status(401).json({ error: 'অনুমোদিত অ্যাডমিন লগইন প্রয়োজন।' });
+      return;
+    }
+    if (getEnvAdminPassword()) {
+      res.status(400).json({
+        error: 'পাসওয়ার্ড বর্তমানে সার্ভার Secrets (ADMIN_PASSWORD) থেকে নিয়ন্ত্রিত হচ্ছে। পরিবর্তন করতে Secrets আপডেট করুন।',
+      });
+      return;
+    }
+    if (!claimedAdminCred) {
+      res.status(400).json({ error: 'কোনো সংরক্ষিত পাসওয়ার্ড পাওয়া যায়নি।' });
+      return;
+    }
+    const parsed = adminChangePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।' });
+      return;
+    }
+    const ok = await verifyPasswordScrypt(
+      parsed.data.currentPassword,
+      claimedAdminCred.salt,
+      claimedAdminCred.hashHex,
+    );
+    if (!ok) {
+      res.status(401).json({ error: 'বর্তমান পাসওয়ার্ড সঠিক নয়।' });
+      return;
+    }
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    const newHashHex = await hashPasswordScrypt(parsed.data.newPassword, newSalt);
+    claimedAdminCred = {
+      email: claimedAdminCred.email,
+      salt: newSalt,
+      hashHex: newHashHex,
+      claimedAt: Date.now(),
+    };
+    revokedAdminJtis.set(session.jti, session.exp);
+    const nextSession = signAdminSessionToken(claimedAdminCred.email, 'claimed');
+    res.json({
+      token: nextSession.token,
+      email: claimedAdminCred.email,
+      role: 'super_admin',
+      mode: 'claimed',
+      expiresAt: nextSession.exp,
+    });
+  });
+
+  app.post('/api/admin/auth/logout', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyAdminSessionToken(token);
+    if (session) {
+      revokedAdminJtis.set(session.jti, session.exp);
+    }
+    res.json({ ok: true });
   });
 
   // Request 6-digit Mobile OTP before starting an examination

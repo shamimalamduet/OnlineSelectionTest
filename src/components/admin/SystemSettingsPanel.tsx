@@ -51,7 +51,7 @@ const ADMIN_ROLE_LABELS: Record<AdminUser['role'], string> = {
 const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export function SystemSettingsPanel() {
-  const { user, settings, refreshSettings, notify, setQuotaExceeded } = useApp();
+  const { user, firebaseAdminReady, settings, refreshSettings, notify, setQuotaExceeded } = useApp();
 
   const [form, setForm] = useState<SystemSettings>({
     ...DEFAULT_SYSTEM_SETTINGS,
@@ -85,6 +85,11 @@ export function SystemSettingsPanel() {
   }, [settings]);
 
   const loadAdmins = useCallback(async () => {
+    if (!firebaseAdminReady) {
+      setAdmins([]);
+      setLoadingAdmins(false);
+      return;
+    }
     setLoadingAdmins(true);
     try {
       const snap = await getDocs(query(collection(db, 'adminUsers'), limit(50)));
@@ -104,7 +109,7 @@ export function SystemSettingsPanel() {
     } finally {
       setLoadingAdmins(false);
     }
-  }, [notify, setQuotaExceeded]);
+  }, [firebaseAdminReady, notify, setQuotaExceeded]);
 
   useEffect(() => {
     void loadAdmins();

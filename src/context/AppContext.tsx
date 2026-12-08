@@ -1,12 +1,18 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import {
   auth,
   db,
+  describeFirebaseAuthError,
+  getFirebaseErrorCode,
   isQuotaExceededError,
   logoutUser,
+  reloadCurrentUser,
+  sendCurrentUserVerificationEmail,
+  signInWithEmail,
   signInWithGoogle,
+  type AuthErrorDetail,
 } from '../lib/firebase';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -30,11 +36,53 @@ export interface ToastItem {
   message: string;
 }
 
+export interface AdminSession {
+  email: string;
+  role: AdminUser['role'];
+  mode: 'env' | 'claimed';
+  expiresAt: number;
+}
+
+export interface AdminAuthStatus {
+  loaded: boolean;
+  configured: boolean;
+  mode: 'env' | 'claimed' | 'unconfigured';
+  adminEmail: string;
+}
+
+export type FirebaseEmailSyncStatus =
+  | 'idle'
+  | 'synced'
+  | 'unverified_email'
+  | 'provider_disabled'
+  | 'user_mismatch'
+  | 'error';
+
 interface AppContextValue {
   user: User | null;
   authReady: boolean;
+  /** True only when authenticated through the server-verified Email + Password admin login */
   isAdmin: boolean;
+  /** True when the browser's Firebase Auth session is also verified with admin rules access */
+  firebaseAdminReady: boolean;
   adminRole: AdminUser['role'] | null;
+  adminSession: AdminSession | null;
+  adminAuthToken: string | null;
+  adminAuthStatus: AdminAuthStatus;
+  firebaseEmailSyncStatus: FirebaseEmailSyncStatus;
+  refreshAdminAuthStatus: () => Promise<void>;
+  setupAdminPassword: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginAdminWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; setupRequired?: boolean }>;
+  changeAdminPassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  logoutAdmin: () => Promise<void>;
+  sendAdminVerificationEmail: () => Promise<boolean>;
+  reloadFirebaseSession: () => Promise<boolean>;
   settings: SystemSettings;
   settingsLoaded: boolean;
   refreshSettings: () => Promise<void>;
@@ -45,6 +93,9 @@ interface AppContextValue {
   registrationForms: RegistrationFormRecord[];
   formScoringsById: Record<string, RegistrationScoringConfig>;
   refreshRegistrationForms: () => Promise<void>;
+  googleAuthLoading: boolean;
+  lastGoogleAuthError: AuthErrorDetail | null;
+  clearGoogleAuthError: () => void;
   loginWithGoogle: () => Promise<User | null>;
   logout: () => Promise<void>;
   notify: (message: string, type?: ToastItem['type']) => void;
@@ -57,8 +108,25 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [adminRole, setAdminRole] = useState<AdminUser['role'] | null>(null);
+  const [firebaseIsAdmin, setFirebaseIsAdmin] = useState(false);
+  const [firebaseAdminRole, setFirebaseAdminRole] = useState<AdminUser['role'] | null>(null);
+
+  // Server-verified Email+Password Admin session held strictly in React memory (never localStorage/sessionStorage)
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const [adminAuthToken, setAdminAuthToken] = useState<string | null>(null);
+  const [adminAuthStatus, setAdminAuthStatus] = useState<AdminAuthStatus>({
+    loaded: false,
+    configured: false,
+    mode: 'unconfigured',
+    adminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
+  });
+  const [firebaseEmailSyncStatus, setFirebaseEmailSyncStatus] =
+    useState<FirebaseEmailSyncStatus>('idle');
+
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  const [lastGoogleAuthError, setLastGoogleAuthError] = useState<AuthErrorDetail | null>(null);
+  const googleLoginInFlightRef = useRef(false);
+
   const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [formConfig, setFormConfig] = useState<RegistrationFormConfig>(
@@ -74,13 +142,276 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
+  const isAdmin = Boolean(adminSession && adminAuthToken);
+  const firebaseAdminReady = Boolean(user && user.emailVerified && firebaseIsAdmin);
+  const adminRole: AdminUser['role'] | null = adminSession?.role || firebaseAdminRole;
+
   const notify = useCallback((message: string, type: ToastItem['type'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, 5500);
   }, []);
+
+  const clearGoogleAuthError = useCallback(() => {
+    setLastGoogleAuthError(null);
+  }, []);
+
+  const refreshAdminAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/auth/status', { cache: 'no-store' });
+      if (!res.ok) throw new Error('status fetch failed');
+      const data = (await res.json()) as {
+        configured?: boolean;
+        mode?: 'env' | 'claimed' | 'unconfigured';
+        adminEmail?: string;
+      };
+      setAdminAuthStatus({
+        loaded: true,
+        configured: Boolean(data.configured),
+        mode: data.mode || 'unconfigured',
+        adminEmail: data.adminEmail || BOOTSTRAPPED_ADMIN_EMAIL,
+      });
+    } catch {
+      setAdminAuthStatus((prev) => ({ ...prev, loaded: true }));
+    }
+  }, []);
+
+  // Optional silent Firebase Email/Password sign-in so Firestore rules align automatically
+  // once Email/Password is enabled in Firebase Console (never blocks admin login if disabled).
+  const trySyncFirebaseEmailSession = useCallback(async (email: string, password: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const cur = auth.currentUser;
+    if (cur && cur.email?.toLowerCase() === normalizedEmail && cur.emailVerified) {
+      setFirebaseEmailSyncStatus('synced');
+      return;
+    }
+    try {
+      const cred = await signInWithEmail(normalizedEmail, password);
+      if (cred.user.emailVerified) {
+        setFirebaseEmailSyncStatus('synced');
+      } else {
+        setFirebaseEmailSyncStatus('unverified_email');
+      }
+    } catch (err) {
+      const code = getFirebaseErrorCode(err);
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        setFirebaseEmailSyncStatus('provider_disabled');
+      } else if (
+        code === 'auth/user-not-found' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/invalid-credential'
+      ) {
+        setFirebaseEmailSyncStatus('user_mismatch');
+      } else {
+        setFirebaseEmailSyncStatus('error');
+      }
+    }
+  }, []);
+
+  const setupAdminPassword = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch('/api/admin/auth/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+        const data = (await res.json()) as {
+          token?: string;
+          email?: string;
+          role?: AdminUser['role'];
+          mode?: 'env' | 'claimed';
+          expiresAt?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.email) {
+          return { ok: false, error: data.error || 'অ্যাডমিন পাসওয়ার্ড সেট করা যায়নি।' };
+        }
+        setAdminAuthToken(data.token);
+        setAdminSession({
+          email: data.email,
+          role: data.role || 'super_admin',
+          mode: data.mode || 'claimed',
+          expiresAt: data.expiresAt || Date.now() + 8 * 60 * 60 * 1000,
+        });
+        setAdminAuthStatus({
+          loaded: true,
+          configured: true,
+          mode: data.mode || 'claimed',
+          adminEmail: data.email,
+        });
+        notify('অ্যাডমিন পাসওয়ার্ড সফলভাবে সেট ও লগইন সম্পন্ন হয়েছে।', 'success');
+        void trySyncFirebaseEmailSession(data.email, password);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'সার্ভারের সাথে সংযোগ করা যায়নি। আবার চেষ্টা করুন।' };
+      }
+    },
+    [notify, trySyncFirebaseEmailSession]
+  );
+
+  const loginAdminWithEmail = useCallback(
+    async (
+      email: string,
+      password: string
+    ): Promise<{ ok: boolean; error?: string; setupRequired?: boolean }> => {
+      try {
+        const res = await fetch('/api/admin/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+        const data = (await res.json()) as {
+          token?: string;
+          email?: string;
+          role?: AdminUser['role'];
+          mode?: 'env' | 'claimed';
+          expiresAt?: number;
+          code?: string;
+          error?: string;
+        };
+        if (res.status === 409 && data.code === 'SETUP_REQUIRED') {
+          void refreshAdminAuthStatus();
+          return {
+            ok: false,
+            setupRequired: true,
+            error: data.error || 'প্রথমে অ্যাডমিন পাসওয়ার্ড সেট করুন।',
+          };
+        }
+        if (!res.ok || !data.token || !data.email) {
+          return { ok: false, error: data.error || 'ই-মেইল অথবা পাসওয়ার্ড সঠিক নয়।' };
+        }
+        setAdminAuthToken(data.token);
+        setAdminSession({
+          email: data.email,
+          role: data.role || 'super_admin',
+          mode: data.mode || 'claimed',
+          expiresAt: data.expiresAt || Date.now() + 8 * 60 * 60 * 1000,
+        });
+        notify('অ্যাডমিন প্যানেলে সফলভাবে লগইন সম্পন্ন হয়েছে।', 'success');
+        void trySyncFirebaseEmailSession(data.email, password);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'সার্ভারের সাথে সংযোগ করা যায়নি। আবার চেষ্টা করুন।' };
+      }
+    },
+    [notify, refreshAdminAuthStatus, trySyncFirebaseEmailSession]
+  );
+
+  const changeAdminPassword = useCallback(
+    async (
+      currentPassword: string,
+      newPassword: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!adminAuthToken) {
+        return { ok: false, error: 'অ্যাডমিন সেশন সক্রিয় নেই।' };
+      }
+      try {
+        const res = await fetch('/api/admin/auth/change-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminAuthToken}`,
+          },
+          body: JSON.stringify({ currentPassword, newPassword }),
+        });
+        const data = (await res.json()) as {
+          token?: string;
+          email?: string;
+          role?: AdminUser['role'];
+          mode?: 'env' | 'claimed';
+          expiresAt?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.email) {
+          return { ok: false, error: data.error || 'পাসওয়ার্ড পরিবর্তন করা যায়নি।' };
+        }
+        setAdminAuthToken(data.token);
+        setAdminSession({
+          email: data.email,
+          role: data.role || 'super_admin',
+          mode: data.mode || 'claimed',
+          expiresAt: data.expiresAt || Date.now() + 8 * 60 * 60 * 1000,
+        });
+        notify('অ্যাডমিন পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে।', 'success');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'সার্ভারের সাথে সংযোগ করা যায়নি।' };
+      }
+    },
+    [adminAuthToken, notify]
+  );
+
+  const logoutAdmin = useCallback(async () => {
+    const tok = adminAuthToken;
+    setAdminSession(null);
+    setAdminAuthToken(null);
+    setFirebaseEmailSyncStatus('idle');
+    if (tok) {
+      try {
+        await fetch('/api/admin/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+      } catch {
+        // Session already cleared client-side
+      }
+    }
+    notify('অ্যাডমিন প্যানেল থেকে লগআউট সম্পন্ন হয়েছে।', 'info');
+  }, [adminAuthToken, notify]);
+
+  const sendAdminVerificationEmail = useCallback(async () => {
+    try {
+      await sendCurrentUserVerificationEmail();
+      notify('আপনার ই-মেইলে ভেরিফিকেশন লিংক পাঠানো হয়েছে। ইনবক্স/স্প্যাম চেক করুন।', 'success');
+      return true;
+    } catch (err) {
+      const code = getFirebaseErrorCode(err);
+      if (code === 'auth/too-many-requests') {
+        notify('ইতিমধ্যে ভেরিফিকেশন ই-মেইল পাঠানো হয়েছে। কয়েক মিনিট পর আবার চেষ্টা করুন।', 'warning');
+      } else {
+        notify('ভেরিফিকেশন ই-মেইল পাঠানো যায়নি। পরে আবার চেষ্টা করুন।', 'error');
+      }
+      return false;
+    }
+  }, [notify]);
+
+  const reloadFirebaseSession = useCallback(async () => {
+    try {
+      const refreshed = await reloadCurrentUser();
+      if (refreshed && refreshed.emailVerified) {
+        setUser(refreshed);
+        const emailLower = (refreshed.email || '').toLowerCase();
+        if (emailLower === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+          setFirebaseIsAdmin(true);
+          setFirebaseAdminRole('super_admin');
+          setFirebaseEmailSyncStatus('synced');
+          notify('ডাটাবেস সেশন সফলভাবে যাচাই ও সংযুক্ত হয়েছে।', 'success');
+          return true;
+        }
+        try {
+          const adminSnap = await getDoc(doc(db, 'adminUsers', refreshed.uid));
+          if (adminSnap.exists()) {
+            const data = adminSnap.data() as AdminUser;
+            setFirebaseIsAdmin(true);
+            setFirebaseAdminRole(data.role || 'admin');
+            setFirebaseEmailSyncStatus('synced');
+            notify('ডাটাবেস সেশন সফলভাবে যাচাই ও সংযুক্ত হয়েছে।', 'success');
+            return true;
+          }
+        } catch {
+          // Ignore and show guidance below
+        }
+      }
+      notify('ই-মেইলটি এখনো যাচাই (verified) হয়নি। ইনবক্সের লিংকে ক্লিক করে পুনরায় চেষ্টা করুন।', 'warning');
+      return false;
+    } catch {
+      notify('সেশন রিফ্রেশ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।', 'error');
+      return false;
+    }
+  }, [notify]);
 
   const refreshSettings = useCallback(async () => {
     try {
@@ -97,7 +428,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (isQuotaExceededError(err)) {
         setQuotaExceeded(true);
       }
-      // Keep default settings safely on first boot
     } finally {
       setSettingsLoaded(true);
     }
@@ -118,11 +448,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       if (isQuotaExceededError(err)) setQuotaExceeded(true);
-      // Fallback cleanly to defaults
     }
   }, []);
 
   const refreshScoringConfig = useCallback(async () => {
+    if (!firebaseAdminReady) return;
     try {
       const snap = await getDoc(doc(db, 'formConfigs', 'registrationScoring'));
       if (snap.exists()) {
@@ -138,11 +468,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       if (isQuotaExceededError(err)) setQuotaExceeded(true);
     }
-  }, []);
+  }, [firebaseAdminReady]);
 
   const refreshRegistrationForms = useCallback(async () => {
     try {
-      const formsQuery = isAdmin
+      const formsQuery = firebaseAdminReady
         ? query(collection(db, 'registrationForms'), limit(50))
         : query(
             collection(db, 'registrationForms'),
@@ -200,7 +530,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setFormConfig(defaultRec.config);
       }
 
-      if (isAdmin) {
+      if (firebaseAdminReady) {
         const scoreSnap = await getDocs(
           query(collection(db, 'registrationFormScoring'), limit(50))
         );
@@ -225,38 +555,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       if (isQuotaExceededError(err)) setQuotaExceeded(true);
     }
-  }, [isAdmin]);
+  }, [firebaseAdminReady]);
 
   useEffect(() => {
+    void refreshAdminAuthStatus();
     void refreshSettings();
     void refreshFormConfig();
-  }, [refreshSettings, refreshFormConfig]);
+  }, [refreshAdminAuthStatus, refreshSettings, refreshFormConfig]);
 
   useEffect(() => {
     if (!authReady) return;
     void refreshRegistrationForms();
-    if (isAdmin) {
+    if (firebaseAdminReady) {
       void refreshScoringConfig();
     } else {
       setScoringConfig(DEFAULT_SCORING_CONFIG);
       setFormScoringsById({});
     }
-  }, [authReady, isAdmin, refreshScoringConfig, refreshRegistrationForms]);
+  }, [authReady, firebaseAdminReady, refreshScoringConfig, refreshRegistrationForms]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
-      if (!nextUser || !nextUser.emailVerified) {
-        setIsAdmin(false);
-        setAdminRole(null);
+      if (!nextUser) {
+        setFirebaseIsAdmin(false);
+        setFirebaseAdminRole(null);
+        setAuthReady(true);
+        return;
+      }
+
+      if (!nextUser.emailVerified) {
+        setFirebaseIsAdmin(false);
+        setFirebaseAdminRole(null);
+        if (
+          nextUser.email &&
+          nextUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+        ) {
+          setFirebaseEmailSyncStatus('unverified_email');
+        }
         setAuthReady(true);
         return;
       }
 
       const emailLower = (nextUser.email || '').toLowerCase();
       if (emailLower === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-        setIsAdmin(true);
-        setAdminRole('super_admin');
+        setFirebaseIsAdmin(true);
+        setFirebaseAdminRole('super_admin');
+        setFirebaseEmailSyncStatus('synced');
         setAuthReady(true);
         return;
       }
@@ -265,16 +610,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const adminSnap = await getDoc(doc(db, 'adminUsers', nextUser.uid));
         if (adminSnap.exists()) {
           const data = adminSnap.data() as AdminUser;
-          setIsAdmin(true);
-          setAdminRole(data.role || 'admin');
+          setFirebaseIsAdmin(true);
+          setFirebaseAdminRole(data.role || 'admin');
+          setFirebaseEmailSyncStatus('synced');
         } else {
-          setIsAdmin(false);
-          setAdminRole(null);
+          setFirebaseIsAdmin(false);
+          setFirebaseAdminRole(null);
         }
       } catch (err) {
         if (isQuotaExceededError(err)) setQuotaExceeded(true);
-        setIsAdmin(false);
-        setAdminRole(null);
+        setFirebaseIsAdmin(false);
+        setFirebaseAdminRole(null);
       } finally {
         setAuthReady(true);
       }
@@ -283,20 +629,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loginWithGoogle = useCallback(async () => {
+    if (googleLoginInFlightRef.current) {
+      return null;
+    }
+    googleLoginInFlightRef.current = true;
+    setGoogleAuthLoading(true);
+    setLastGoogleAuthError(null);
     try {
       const cred = await signInWithGoogle();
-      notify('সফলভাবে লগইন সম্পন্ন হয়েছে।', 'success');
+      setLastGoogleAuthError(null);
+      notify('সফলভাবে Google লগইন সম্পন্ন হয়েছে।', 'success');
       return cred.user;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
-        notify('লগইন পপ-আপ বন্ধ করা হয়েছে।', 'warning');
-      } else if (msg.includes('popup-blocked')) {
-        notify('ব্রাউজার পপ-আপ ব্লক করেছে। অনুগ্রহ করে পপ-আপ অনুমতি দিয়ে পুনরায় চেষ্টা করুন।', 'error');
-      } else {
-        notify('লগইন করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।', 'error');
+      const detail = describeFirebaseAuthError(err);
+      if (!detail.silent) {
+        console.error('Google Sign-In failed:', detail.code, err);
+        setLastGoogleAuthError(detail);
+        notify(detail.message, detail.severity);
       }
       return null;
+    } finally {
+      googleLoginInFlightRef.current = false;
+      setGoogleAuthLoading(false);
     }
   }, [notify]);
 
@@ -311,7 +665,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user,
         authReady,
         isAdmin,
+        firebaseAdminReady,
         adminRole,
+        adminSession,
+        adminAuthToken,
+        adminAuthStatus,
+        firebaseEmailSyncStatus,
+        refreshAdminAuthStatus,
+        setupAdminPassword,
+        loginAdminWithEmail,
+        changeAdminPassword,
+        logoutAdmin,
+        sendAdminVerificationEmail,
+        reloadFirebaseSession,
         settings,
         settingsLoaded,
         refreshSettings,
@@ -322,6 +688,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         registrationForms,
         formScoringsById,
         refreshRegistrationForms,
+        googleAuthLoading,
+        lastGoogleAuthError,
+        clearGoogleAuthError,
         loginWithGoogle,
         logout,
         notify,

@@ -174,7 +174,7 @@ export function AiQuestionGeneratorModal({
   onClose,
   onSaved,
 }: AiQuestionGeneratorModalProps) {
-  const { user, notify } = useApp();
+  const { user, adminAuthToken, firebaseAdminReady, notify } = useApp();
 
   const allCategoryNames = useMemo(() => {
     const set = new Set<string>();
@@ -355,7 +355,7 @@ export function AiQuestionGeneratorModal({
 
   const handleGenerate = async () => {
     setGenError('');
-    if (!user) {
+    if (!adminAuthToken && !user) {
       setGenError('পুনরায় অ্যাডমিন হিসেবে লগইন করুন।');
       return;
     }
@@ -370,13 +370,17 @@ export function AiQuestionGeneratorModal({
 
     setGenerating(true);
     try {
-      const idToken = await user.getIdToken();
+      const bearerToken = adminAuthToken || (user ? await user.getIdToken() : '');
+      if (!bearerToken) {
+        setGenError('অ্যাডমিন সেশন পাওয়া যায়নি। পুনরায় লগইন করুন।');
+        return;
+      }
       const samples = prioritizedExistingSamples;
       const res = await fetch('/api/ai/generate-questions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
+          Authorization: `Bearer ${bearerToken}`,
         },
         body: JSON.stringify({
           command: command.trim(),
@@ -543,7 +547,13 @@ export function AiQuestionGeneratorModal({
   }, [drafts, reviewFilter]);
 
   const handleSaveSelected = async () => {
-    if (!user) return;
+    if (!user || !firebaseAdminReady) {
+      notify(
+        'প্রশ্নব্যাংকে স্থায়ী সংরক্ষণের জন্য প্রথমে Firebase Console-এ Email/Password ডাটাবেস সংযোগ সক্রিয় করে পুনরায় লগইন করুন।',
+        'warning'
+      );
+      return;
+    }
     if (selectedDrafts.length === 0) {
       notify('সংরক্ষণের জন্য অন্তত ১টি প্রশ্নে টিক চিহ্ন দিন।', 'warning');
       return;

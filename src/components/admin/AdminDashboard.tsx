@@ -8,17 +8,17 @@ import {
   BarChart3,
   BookOpen,
   ClipboardCheck,
-  Copy,
+  Database,
+  ExternalLink,
   FileSpreadsheet,
   FlaskConical,
   LayoutDashboard,
   LayoutTemplate,
   LogOut,
+  MailCheck,
   Menu,
   RefreshCw,
   Settings,
-  ShieldAlert,
-  ShieldCheck,
   Sliders,
   Users,
   X,
@@ -36,7 +36,10 @@ import {
 import { useApp } from '../../context/AppContext';
 import {
   db,
+  FIREBASE_CONSOLE_AUTH_PROVIDERS_URL,
+  FIREBASE_CONSOLE_AUTH_USERS_URL,
   handleFirestoreError,
+  isPermissionDeniedError,
   isQuotaExceededError,
   OperationType,
 } from '../../lib/firebase';
@@ -54,6 +57,7 @@ import {
   type ResultDoc,
 } from '../../types';
 import { SecureExamEngine } from '../SecureExamEngine';
+import { AdminEmailLoginGate } from './AdminEmailLoginGate';
 import { ApplicantManagementPanel } from './ApplicantManagementPanel';
 import { ExamManagementPanel } from './ExamManagementPanel';
 import { LiveMonitoringPanel } from './LiveMonitoringPanel';
@@ -157,13 +161,20 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
     user,
     authReady,
     isAdmin,
+    firebaseAdminReady,
     adminRole,
+    adminSession,
+    firebaseEmailSyncStatus,
     settings,
-    loginWithGoogle,
-    logout,
+    logoutAdmin,
+    sendAdminVerificationEmail,
+    reloadFirebaseSession,
     notify,
     setQuotaExceeded,
   } = useApp();
+
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [reloadingSync, setReloadingSync] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -183,7 +194,7 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
   } | null>(null);
 
   const loadAllData = useCallback(async () => {
-    if (!authReady || !user || !isAdmin) return;
+    if (!authReady || !isAdmin || !firebaseAdminReady) return;
     setLoading(true);
     try {
       const [appSnap, qSnap, keySnap, catSnap, examSnap, attSnap, resSnap] = await Promise.all([
@@ -269,22 +280,25 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
     } catch (err) {
       if (isQuotaExceededError(err)) {
         setQuotaExceeded(true);
-      }
-      try {
-        handleFirestoreError(err, OperationType.LIST, 'admin_dashboard_batch');
-      } catch {
-        notify('ড্যাশবোর্ডের তথ্য লোড করতে সমস্যা হয়েছে। পুনরায় রিলোড করুন।', 'error');
+      } else if (isPermissionDeniedError(err)) {
+        notify('ডাটাবেস সেশন অনুমোদিত নয়। অনুগ্রহ করে উপরের নির্দেশনা অনুযায়ী ই-মেইল সাইন-ইন যাচাই করুন।', 'warning');
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'admin_dashboard_batch');
+        } catch {
+          notify('ড্যাশবোর্ডের তথ্য লোড করতে সমস্যা হয়েছে। পুনরায় রিলোড করুন।', 'error');
+        }
       }
     } finally {
       setLoading(false);
     }
-  }, [authReady, user, isAdmin, notify, setQuotaExceeded]);
+  }, [authReady, isAdmin, firebaseAdminReady, notify, setQuotaExceeded]);
 
   useEffect(() => {
-    if (authReady && user && isAdmin) {
+    if (authReady && isAdmin && firebaseAdminReady) {
       void loadAllData();
     }
-  }, [authReady, user, isAdmin, loadAllData]);
+  }, [authReady, isAdmin, firebaseAdminReady, loadAllData]);
 
   const stats = useMemo(() => {
     const totalApplicants = applicants.length;
@@ -408,114 +422,9 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
     );
   }
 
-  // Login Gate
-  if (!user) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F4F6F9] px-4 py-10">
-        <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-7 shadow-sm">
-          <div className="mb-6 flex flex-col items-center text-center">
-            <img
-              src={logoSrc}
-              alt="দাপ্তরিক লোগো"
-              className="mb-3 h-16 w-16 rounded-full border border-slate-200 object-cover"
-            />
-            <p className="text-xs font-semibold text-slate-500">{settings.officeName}</p>
-            <h1 className="mt-1 text-xl font-bold text-[#0F294A]">দাপ্তরিক অ্যাডমিন লগইন</h1>
-            <p className="mt-1.5 text-xs text-slate-500">{settings.location}</p>
-          </div>
-
-          <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 leading-relaxed">
-            শুধুমাত্র অনুমোদিত ও ই-মেইল যাচাইকৃত কর্মকর্তাদের Google অ্যাকাউন্ট দিয়ে অ্যাডমিন ড্যাশবোর্ডে প্রবেশ করা যাবে।
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void loginWithGoogle()}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F294A] px-4 py-3 text-sm font-semibold text-white hover:bg-[#163963]"
-          >
-            <ShieldCheck className="h-4 w-4" />
-            Google অ্যাকাউন্ট দিয়ে লগইন করুন
-          </button>
-
-          <button
-            type="button"
-            onClick={onBackToPortal}
-            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            আবেদনকারী পোর্টালে ফিরে যান
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Unauthorized Gate
-  if (!isAdmin) {
-    const copyUid = async () => {
-      try {
-        await navigator.clipboard.writeText(user.uid);
-        notify('আপনার Firebase UID কপি করা হয়েছে।', 'success');
-      } catch {
-        notify('UID কপি করা সম্ভব হয়নি। অনুগ্রহ করে ম্যানুয়ালি নির্বাচন করুন।', 'warning');
-      }
-    };
-
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F4F6F9] px-4 py-10">
-        <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-7 shadow-sm">
-          <div className="mb-4 flex items-center gap-3 text-[#B91C1C]">
-            <ShieldAlert className="h-7 w-7 shrink-0" />
-            <div>
-              <h1 className="text-lg font-bold text-slate-900">প্রবেশাধিকার অনুমোদিত নয়</h1>
-              <p className="text-xs text-slate-500">
-                বর্তমান অ্যাকাউন্টটির অ্যাডমিন অনুমতি নেই
-              </p>
-            </div>
-          </div>
-
-          <p className="mb-4 text-sm text-slate-600 leading-relaxed">
-            আপনি <span className="font-mono font-semibold text-slate-800">{user.email}</span> দিয়ে লগইন করেছেন। আপনি যদি দায়িত্বপ্রাপ্ত কর্মকর্তা হন, তবে নিচের Firebase UID প্রধান অ্যাডমিনকে প্রদান করে অনুমোদন নিন।
-          </p>
-
-          <div className="mb-5 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
-            <div className="min-w-0">
-              <span className="block text-[11px] text-slate-500">আপনার Firebase UID</span>
-              <span className="block truncate font-mono text-xs font-semibold text-slate-800">
-                {user.uid}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void copyUid()}
-              className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              কপি
-            </button>
-          </div>
-
-          <div className="flex flex-wrap gap-2.5">
-            <button
-              type="button"
-              onClick={onBackToPortal}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F294A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#163963]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              আবেদনকারী পোর্টাল
-            </button>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              অন্য অ্যাকাউন্টে লগইন
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+  // Email + Password ONLY Login Gate (never requires Google/Firebase popup)
+  if (!isAdmin || !adminSession) {
+    return <AdminEmailLoginGate logoSrc={logoSrc} onBackToPortal={onBackToPortal} />;
   }
 
   const CurrentMeta = TAB_META[activeTab];
@@ -641,10 +550,10 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
       <div className="border-t border-white/10 p-3 space-y-2">
         <div className="rounded-lg bg-white/5 px-3 py-2.5">
           <p className="truncate text-xs font-semibold text-white">
-            {user.displayName || 'দায়িত্বপ্রাপ্ত কর্মকর্তা'}
+            {user?.displayName || 'দায়িত্বপ্রাপ্ত কর্মকর্তা'}
           </p>
           <p className="truncate text-[11px] text-slate-300">
-            {ROLE_LABELS_BN[adminRole || 'admin'] || 'অ্যাডমিন'} · {user.email}
+            {ROLE_LABELS_BN[adminRole || 'super_admin'] || 'অ্যাডমিন'} · {adminSession.email}
           </p>
         </div>
 
@@ -659,7 +568,7 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
           </button>
           <button
             type="button"
-            onClick={() => void logout()}
+            onClick={() => void logoutAdmin()}
             className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/20 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
           >
             <LogOut className="h-3.5 w-3.5" />
@@ -734,6 +643,102 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
 
         <main className="flex-1 p-4 sm:p-6">
           <div className="mx-auto max-w-7xl">
+            {!firebaseAdminReady && (
+              <div className="no-print mb-5 rounded-xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-950">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex items-start gap-2.5">
+                    {firebaseEmailSyncStatus === 'unverified_email' ? (
+                      <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    ) : (
+                      <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    )}
+                    <div className="space-y-1 leading-relaxed">
+                      <p className="font-bold text-amber-950">
+                        {firebaseEmailSyncStatus === 'unverified_email'
+                          ? 'ডাটাবেস সংযোগের জন্য ই-মেইল ভেরিফিকেশন বাকি আছে'
+                          : 'Cloud Firestore লাইভ ডাটাবেস সংযোগ সক্রিয় করুন (ই-মেইল/পাসওয়ার্ড)'}
+                      </p>
+                      {firebaseEmailSyncStatus === 'unverified_email' ? (
+                        <p>
+                          আপনি অ্যাডমিন প্যানেলে লগইন করেছেন, তবে সংরক্ষিত আবেদনকারী ও প্রশ্নব্যাংক
+                          দেখতে{' '}
+                          <span className="font-mono font-semibold">{adminSession.email}</span>{' '}
+                          ঠিকানাটি একবার যাচাই (verify) করতে হবে।
+                        </p>
+                      ) : (
+                        <p>
+                          অ্যাডমিন প্যানেল ও AI প্রশ্ন তৈরি মডিউল চালু আছে। সংরক্ষিত আবেদনকারী,
+                          প্রশ্নব্যাংক ও ফলাফল Firestore নিরাপত্তা নিয়মের কারণে সুরক্ষিত—গুগল পপ-আপ
+                          ছাড়াই সরাসরি ই-মেইল ও পাসওয়ার্ড দিয়ে ডাটাবেস সিঙ্ক করতে Firebase Console-এ{' '}
+                          <strong>Email/Password</strong> চালু করে{' '}
+                          <span className="font-mono font-semibold">{adminSession.email}</span>{' '}
+                          ইউজার যোগ করুন (একই পাসওয়ার্ডসহ), এরপর পুনরায় লগইন করুন।
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {firebaseEmailSyncStatus === 'unverified_email' ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={sendingVerify}
+                          onClick={async () => {
+                            setSendingVerify(true);
+                            try {
+                              await sendAdminVerificationEmail();
+                            } finally {
+                              setSendingVerify(false);
+                            }
+                          }}
+                          className="rounded-lg bg-[#0F294A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#173B66] disabled:opacity-60"
+                        >
+                          {sendingVerify ? 'পাঠানো হচ্ছে...' : 'ভেরিফিকেশন ই-মেইল পাঠান'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reloadingSync}
+                          onClick={async () => {
+                            setReloadingSync(true);
+                            try {
+                              const ok = await reloadFirebaseSession();
+                              if (ok) void loadAllData();
+                            } finally {
+                              setReloadingSync(false);
+                            }
+                          }}
+                          className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-60"
+                        >
+                          {reloadingSync ? 'যাচাই হচ্ছে...' : 'পুনরায় যাচাই করুন'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <a
+                          href={FIREBASE_CONSOLE_AUTH_PROVIDERS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0F294A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#173B66]"
+                        >
+                          ১. Email/Password চালু করুন
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                        <a
+                          href={FIREBASE_CONSOLE_AUTH_USERS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
+                        >
+                          ২. অ্যাডমিন ইউজার যোগ করুন
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {activeTab === 'dashboard' && (
               <div className="space-y-6">
                 {/* Clean operational policy line (unboxed metadata separated by ·) */}

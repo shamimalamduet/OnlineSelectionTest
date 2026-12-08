@@ -21,12 +21,18 @@ interface ReportsPanelProps {
 }
 
 export function ReportsPanel({ applicants, results, questions }: ReportsPanelProps) {
-  const { settings, formConfig, scoringConfig } = useApp();
+  const { firebaseAdminReady, settings, formConfig, scoringConfig } = useApp();
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(true);
   const [printMode, setPrintMode] = useState<'all' | 'selected' | null>(null);
 
   useEffect(() => {
+    if (!firebaseAdminReady) {
+      setAuditLogs([]);
+      setLoadingAudit(false);
+      return;
+    }
+    setLoadingAudit(true);
     (async () => {
       try {
         const snap = await getDocs(
@@ -41,7 +47,7 @@ export function ReportsPanel({ applicants, results, questions }: ReportsPanelPro
         setLoadingAudit(false);
       }
     })();
-  }, []);
+  }, [firebaseAdminReady]);
 
   const liveResults = useMemo(
     () =>
