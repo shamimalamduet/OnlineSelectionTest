@@ -2,6 +2,8 @@ import ExcelJS from 'exceljs';
 import type {
   Applicant,
   QuestionWithKey,
+  RegistrationFormConfig,
+  RegistrationScoringConfig,
   ResultDoc,
 } from '../types';
 import {
@@ -12,6 +14,7 @@ import {
   SELECTION_STATUS_LABELS,
   SKILL_QUESTIONS,
 } from '../types';
+import { calculateApplicantScore } from './formConfig';
 import { formatDurationSec, formatTimestampBn } from './utils';
 
 export interface ParsedSpreadsheet {
@@ -360,14 +363,31 @@ export async function exportQuestionsToExcel(questions: QuestionWithKey[]) {
   );
 }
 
-export async function exportApplicantsToExcel(applicants: Applicant[]) {
+export async function exportApplicantsToExcel(
+  applicants: Applicant[],
+  options?: {
+    formConfig?: RegistrationFormConfig;
+    scoringConfig?: RegistrationScoringConfig;
+  }
+) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('আবেদনকারী তালিকা');
+  const formCfg = options?.formConfig;
+  const scoringCfg = options?.scoringConfig;
+  const includeScore = Boolean(scoringCfg?.enabled && formCfg);
+  const customFields = formCfg?.customFields || [];
 
   ws.columns = [
     { header: 'ক্রম', key: 'sn', width: 6 },
     { header: 'আবেদন আইডি', key: 'id', width: 18 },
     { header: 'পূর্ণ নাম', key: 'name', width: 24 },
+    ...(includeScore
+      ? [
+          { header: 'স্ক্রিনিং স্কোর', key: 'score', width: 14 },
+          { header: 'সর্বোচ্চ স্কোর', key: 'maxScore', width: 13 },
+          { header: 'স্কোর বিভাজন', key: 'scoreDetail', width: 36 },
+        ]
+      : []),
     { header: 'পিতার নাম', key: 'father', width: 22 },
     { header: 'মাতার নাম', key: 'mother', width: 22 },
     { header: 'জন্ম তারিখ', key: 'dob', width: 14 },
@@ -394,6 +414,7 @@ export async function exportApplicantsToExcel(applicants: Applicant[]) {
     { header: 'টাইপিং গতি', key: 'speed', width: 16 },
     ...SKILL_QUESTIONS.map((sq) => ({ header: sq.label, key: `sk_${sq.key}`, width: 18 })),
     ...COMMITMENT_QUESTIONS.map((cq) => ({ header: cq.label, key: `cm_${cq.key}`, width: 16 })),
+    ...customFields.map((cf) => ({ header: cf.label, key: `cf_${cf.id}`, width: 22 })),
     { header: 'অবস্থা', key: 'status', width: 16 },
     { header: 'আবেদনের তারিখ', key: 'createdAt', width: 20 },
   ];
@@ -401,6 +422,10 @@ export async function exportApplicantsToExcel(applicants: Applicant[]) {
   styleHeaderRow(ws.getRow(1));
 
   applicants.forEach((a, i) => {
+    const calc =
+      includeScore && scoringCfg && formCfg
+        ? calculateApplicantScore(a, scoringCfg, formCfg)
+        : null;
     const row: Record<string, string | number> = {
       sn: i + 1,
       id: a.applicantId,
@@ -432,11 +457,21 @@ export async function exportApplicantsToExcel(applicants: Applicant[]) {
       status: APPLICANT_STATUS_LABELS[a.status] || a.status,
       createdAt: formatTimestampBn(a.createdAt),
     };
+    if (calc) {
+      row.score = calc.total;
+      row.maxScore = calc.maxPossible;
+      row.scoreDetail = calc.breakdown
+        .map((b) => `${b.value} (+${b.points})`)
+        .join(', ');
+    }
     SKILL_QUESTIONS.forEach((sq) => {
       row[`sk_${sq.key}`] = a.skills?.[sq.key] || '';
     });
     COMMITMENT_QUESTIONS.forEach((cq) => {
       row[`cm_${cq.key}`] = a.commitment?.[cq.key] || '';
+    });
+    customFields.forEach((cf) => {
+      row[`cf_${cf.id}`] = a.customFields?.[cf.id] || '';
     });
     ws.addRow(row);
   });

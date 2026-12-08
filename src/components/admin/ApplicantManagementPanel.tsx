@@ -7,6 +7,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  Calculator,
   Check,
   Download,
   Eye,
@@ -20,6 +21,7 @@ import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { useApp } from '../../context/AppContext';
 import { recordAuditLog } from '../../lib/audit';
 import { exportApplicantsToExcel } from '../../lib/excel';
+import { calculateApplicantScore, formatScoreBn } from '../../lib/formConfig';
 import { toBnDigits } from '../../lib/utils';
 import {
   APPLICANT_STATUS_LABELS,
@@ -28,6 +30,7 @@ import {
   QUALIFICATION_OPTIONS,
   type Applicant,
   type ApplicantStatus,
+  type CalculatedApplicantScore,
   type ExamAttempt,
 } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -44,7 +47,7 @@ export function ApplicantManagementPanel({
   attempts,
   onRefresh,
 }: ApplicantManagementPanelProps) {
-  const { user, settings, notify } = useApp();
+  const { user, settings, formConfig, scoringConfig, notify } = useApp();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -53,11 +56,17 @@ export function ApplicantManagementPanel({
   const [expFilter, setExpFilter] = useState<string>('all');
   const [typingFilter, setTypingFilter] = useState<string>('all');
   const [commitFilter, setCommitFilter] = useState<string>('all');
+  const [minScore, setMinScore] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'latest' | 'score_desc' | 'score_asc' | 'name'>('latest');
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [viewing, setViewing] = useState<{ applicant: Applicant; photo: string | null } | null>(
     null
   );
+  const [scoreModalTarget, setScoreModalTarget] = useState<{
+    applicant: Applicant;
+    score: CalculatedApplicantScore;
+  } | null>(null);
   const [rejectTarget, setRejectTarget] = useState<Applicant | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Applicant | null>(null);
   const [resetTarget, setResetTarget] = useState<{
@@ -76,9 +85,18 @@ export function ApplicantManagementPanel({
     return map;
   }, [attempts]);
 
+  const scoreByApplicant = useMemo(() => {
+    const map = new Map<string, CalculatedApplicantScore>();
+    applicants.forEach((a) => {
+      map.set(a.applicantId, calculateApplicantScore(a, scoringConfig, formConfig));
+    });
+    return map;
+  }, [applicants, scoringConfig, formConfig]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return applicants.filter((a) => {
+    const minScoreNum = minScore.trim() !== '' ? Number(minScore) : null;
+    const list = applicants.filter((a) => {
       if (statusFilter !== 'all' && a.status !== statusFilter) return false;
       if (
         eduFilter !== 'all' &&
@@ -101,12 +119,35 @@ export function ApplicantManagementPanel({
         if (!allYes) return false;
       }
       if (commitFilter === '30days' && a.commitment?.full30Days !== 'হ্যাঁ') return false;
+      if (minScoreNum !== null && Number.isFinite(minScoreNum) && scoringConfig.enabled) {
+        const s = scoreByApplicant.get(a.applicantId)?.total ?? 0;
+        if (s < minScoreNum) return false;
+      }
       if (q) {
         const hay = `${a.fullName} ${a.normalizedMobile} ${a.mobile} ${a.applicantId} ${a.institutionName}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
+
+    if (sortBy === 'score_desc') {
+      return [...list].sort(
+        (a, b) =>
+          (scoreByApplicant.get(b.applicantId)?.total ?? 0) -
+          (scoreByApplicant.get(a.applicantId)?.total ?? 0)
+      );
+    }
+    if (sortBy === 'score_asc') {
+      return [...list].sort(
+        (a, b) =>
+          (scoreByApplicant.get(a.applicantId)?.total ?? 0) -
+          (scoreByApplicant.get(b.applicantId)?.total ?? 0)
+      );
+    }
+    if (sortBy === 'name') {
+      return [...list].sort((a, b) => a.fullName.localeCompare(b.fullName, 'bn'));
+    }
+    return list;
   }, [
     applicants,
     search,
@@ -116,6 +157,10 @@ export function ApplicantManagementPanel({
     expFilter,
     typingFilter,
     commitFilter,
+    minScore,
+    sortBy,
+    scoringConfig.enabled,
+    scoreByApplicant,
   ]);
 
   const openDetails = async (app: Applicant) => {
@@ -254,6 +299,48 @@ export function ApplicantManagementPanel({
     }
   };
 
+  const handleSyncScoresToDb = async () => {
+    if (!user || applicants.length === 0 || !scoringConfig.enabled) return;
+    setBusy(true);
+    try {
+      const chunkSize = 400;
+      let updated = 0;
+      for (let i = 0; i < applicants.length; i += chunkSize) {
+        const slice = applicants.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        let ops = 0;
+        slice.forEach((a) => {
+          const calc = scoreByApplicant.get(a.applicantId)?.total ?? 0;
+          if (a.screeningScore !== calc) {
+            batch.update(doc(db, 'applicants', a.applicantId), {
+              screeningScore: calc,
+              updatedAt: serverTimestamp(),
+            });
+            ops += 1;
+            updated += 1;
+          }
+        });
+        if (ops > 0) await batch.commit();
+      }
+      if (updated > 0) {
+        await recordAuditLog({
+          action: 'SYNC_APPLICANT_SCORES',
+          targetType: 'applicants',
+          targetId: `${updated}_records`,
+          reason: `${updated} জন আবেদনকারীর স্ক্রিনিং স্কোর ডেটাবেসে হালনাগাদ করা হয়েছে`,
+        });
+        notify(`${toBnDigits(updated)} জন আবেদনকারীর স্কোর ডেটাবেসে সংরক্ষিত হয়েছে।`, 'success');
+        await onRefresh();
+      } else {
+        notify('সকল আবেদনকারীর স্কোর ইতিমধ্যেই হালনাগাদ রয়েছে।', 'info');
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'applicants');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -261,6 +348,12 @@ export function ApplicantManagementPanel({
           <h1 className="text-xl font-bold text-[#0F294A]">আবেদনকারী ব্যবস্থাপনা</h1>
           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
             মোট প্রদর্শিত: {toBnDigits(filtered.length)} / {toBnDigits(applicants.length)} জন
+            {scoringConfig.enabled && (
+              <>
+                {' '}
+                · বাছাই স্কোর সীমা: ≥ {formatScoreBn(scoringConfig.passThreshold)}
+              </>
+            )}
           </p>
         </div>
 
@@ -276,10 +369,22 @@ export function ApplicantManagementPanel({
               নির্বাচিত ({toBnDigits(selectedIds.size)}) অনুমোদন করুন
             </button>
           )}
+          {scoringConfig.enabled && applicants.length > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleSyncScoresToDb()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              title="বর্তমান স্কোরিং নিয়ম অনুযায়ী সকল আবেদনকারীর স্কোর ডেটাবেসে সংরক্ষণ করুন"
+            >
+              <Calculator className="w-3.5 h-3.5 text-[#0F294A]" />
+              স্কোর সংরক্ষণ
+            </button>
+          )}
           <button
             type="button"
             disabled={filtered.length === 0}
-            onClick={() => void exportApplicantsToExcel(filtered)}
+            onClick={() => void exportApplicantsToExcel(filtered, { formConfig, scoringConfig })}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0F294A] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
@@ -367,6 +472,33 @@ export function ApplicantManagementPanel({
           <option value="30days">টানা ৩০ দিন উপস্থিত থাকতে পারবে</option>
           <option value="full">সকল অঙ্গীকারে সম্মত (৭/৭)</option>
         </select>
+        {scoringConfig.enabled && (
+          <input
+            type="number"
+            step="0.5"
+            min={0}
+            value={minScore}
+            onChange={(e) => setMinScore(e.target.value)}
+            placeholder="ন্যূনতম স্কোর (যেমন: 5)"
+            className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white tabular-nums focus:border-[#0F294A] focus:outline-none"
+          />
+        )}
+        <select
+          value={sortBy}
+          onChange={(e) =>
+            setSortBy(e.target.value as 'latest' | 'score_desc' | 'score_asc' | 'name')
+          }
+          className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white"
+        >
+          <option value="latest">ক্রম: সর্বশেষ আবেদন</option>
+          {scoringConfig.enabled && (
+            <>
+              <option value="score_desc">ক্রম: সর্বোচ্চ স্কোর আগে</option>
+              <option value="score_asc">ক্রম: সর্বনিম্ন স্কোর আগে</option>
+            </>
+          )}
+          <option value="name">ক্রম: নাম অনুযায়ী (ক-হ)</option>
+        </select>
       </div>
 
       {/* Table */}
@@ -400,6 +532,9 @@ export function ApplicantManagementPanel({
                   <th className="py-3 px-3 text-left">শিক্ষাগত যোগ্যতা</th>
                   <th className="py-3 px-3 text-left">ডিভাইস ও অভিজ্ঞতা</th>
                   <th className="py-3 px-3 text-center">টাইপিং</th>
+                  {scoringConfig.enabled && (
+                    <th className="py-3 px-3 text-center whitespace-nowrap">স্কোর</th>
+                  )}
                   <th className="py-3 px-3 text-center">অবস্থা</th>
                   <th className="py-3 px-3 text-right">অ্যাকশন</th>
                 </tr>
@@ -407,6 +542,7 @@ export function ApplicantManagementPanel({
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((a) => {
                   const att = liveAttemptByApplicant.get(a.applicantId);
+                  const score = scoreByApplicant.get(a.applicantId);
                   const statusColor =
                     a.status === 'approved' || a.status === 'selected'
                       ? 'text-[#15803D]'
@@ -434,23 +570,38 @@ export function ApplicantManagementPanel({
                       <td className="py-2.5 px-3">
                         <p className="font-semibold text-slate-900">{a.fullName}</p>
                         <p className="text-xs font-mono tabular-nums text-slate-500">
-                          {a.applicantId} · {a.upazila}
+                          {a.applicantId}
+                          {a.upazila ? ` · ${a.upazila}` : ''}
                         </p>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-xs tabular-nums text-slate-800 whitespace-nowrap">
                         {toBnDigits(a.normalizedMobile)}
                       </td>
                       <td className="py-2.5 px-3 text-xs text-slate-700">
-                        <p className="font-medium">{a.latestEducation}</p>
-                        <p className="text-slate-500 truncate max-w-[180px]">{a.institutionName}</p>
+                        <p className="font-medium">{a.latestEducation || (a.qualifications || []).join(', ') || '—'}</p>
+                        <p className="text-slate-500 truncate max-w-[180px]">{a.institutionName || '—'}</p>
                       </td>
                       <td className="py-2.5 px-3 text-xs text-slate-700">
-                        <p>{a.deviceOwnership}</p>
-                        <p className="text-slate-500">{a.computerExperience}</p>
+                        <p>{a.deviceOwnership || '—'}</p>
+                        <p className="text-slate-500">{a.computerExperience || '—'}</p>
                       </td>
                       <td className="py-2.5 px-3 text-center text-xs text-slate-700 whitespace-nowrap">
-                        বাং: {a.banglaTyping} · ইং: {a.englishTyping}
+                        বাং: {a.banglaTyping || '—'} · ইং: {a.englishTyping || '—'}
                       </td>
+                      {scoringConfig.enabled && score && (
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setScoreModalTarget({ applicant: a, score })}
+                            className={`text-xs font-bold tabular-nums underline-offset-2 hover:underline ${
+                              score.meetsThreshold ? 'text-[#15803D]' : 'text-slate-700'
+                            }`}
+                            title="বিস্তারিত স্কোর বিভাজন দেখুন"
+                          >
+                            {formatScoreBn(score.total)} / {formatScoreBn(score.maxPossible)}
+                          </button>
+                        </td>
+                      )}
                       <td className={`py-2.5 px-3 text-center text-xs font-semibold ${statusColor}`}>
                         {APPLICANT_STATUS_LABELS[a.status]}
                       </td>
@@ -533,8 +684,70 @@ export function ApplicantManagementPanel({
           applicant={viewing.applicant}
           photoDataUrl={viewing.photo}
           settings={settings}
+          formConfig={formConfig}
+          scoreInfo={
+            scoringConfig.enabled
+              ? scoreByApplicant.get(viewing.applicant.applicantId) || null
+              : null
+          }
           onClose={() => setViewing(null)}
         />
+      )}
+
+      {scoreModalTarget && (
+        <div className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 mb-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F294A]">স্ক্রিনিং স্কোর বিভাজন</h3>
+                <p className="text-xs text-slate-500">
+                  {scoreModalTarget.applicant.fullName} · {scoreModalTarget.applicant.applicantId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScoreModalTarget(null)}
+                className="rounded p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {scoreModalTarget.score.breakdown.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">
+                বর্তমান নিয়ম অনুযায়ী কোনো নম্বর যুক্ত হয়নি।
+              </p>
+            ) : (
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 text-xs">
+                {scoreModalTarget.score.breakdown.map((b, i) => (
+                  <div key={`${b.label}-${i}`} className="flex items-center justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-800 truncate">{b.label}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {b.category} · {b.value}
+                      </p>
+                    </div>
+                    <span className="font-bold text-[#0F294A] tabular-nums shrink-0">
+                      {b.points > 0 ? `+${formatScoreBn(b.points)}` : formatScoreBn(b.points)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-3 text-sm">
+              <span className="font-semibold text-slate-700">মোট স্ক্রিনিং স্কোর</span>
+              <span
+                className={`font-bold tabular-nums ${
+                  scoreModalTarget.score.meetsThreshold ? 'text-[#15803D]' : 'text-[#0F294A]'
+                }`}
+              >
+                {formatScoreBn(scoreModalTarget.score.total)} /{' '}
+                {formatScoreBn(scoreModalTarget.score.maxPossible)}
+              </span>
+            </div>
+          </div>
+        </div>
       )}
 
       <ConfirmDialog

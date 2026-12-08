@@ -106,7 +106,7 @@ export interface Applicant {
   fatherName: string;
   motherName: string;
   dateOfBirth: string;
-  gender: GenderOption;
+  gender: GenderOption | '';
   mobile: string;
   normalizedMobile: string;
   altMobile?: string;
@@ -124,10 +124,10 @@ export interface Applicant {
   groupOrDept?: string;
   gpa?: string;
   deviceOwnership: string;
-  regularComputerUse: YesNoOption;
+  regularComputerUse: YesNoOption | '';
   computerExperience: string;
-  banglaTyping: YesNoOption;
-  englishTyping: YesNoOption;
+  banglaTyping: YesNoOption | '';
+  englishTyping: YesNoOption | '';
   englishTypingSpeed: string;
   skills: ApplicantSkillsMap;
   commitment: ApplicantCommitmentMap;
@@ -135,6 +135,8 @@ export interface Applicant {
   motivation?: string;
   aboutSelf?: string;
   specialSkills?: string;
+  customFields?: Record<string, string>;
+  screeningScore?: number;
   declarationAccepted: boolean;
   status: ApplicantStatus;
   adminNote?: string;
@@ -453,3 +455,172 @@ export const SELECTION_STATUS_LABELS: Record<SelectionStatus, string> = {
   waiting: 'অপেক্ষমাণ তালিকা',
   not_selected: 'অনির্বাচিত',
 };
+
+// ==================== REGISTRATION FORM BUILDER & SCORING ====================
+
+export type FormThemePreset = 'navy' | 'emerald' | 'teal' | 'slate' | 'indigo' | 'crimson';
+export type FormLayoutStyle = 'single_page' | 'stepped';
+export type FormHeaderStyle = 'clean' | 'banner' | 'centered';
+export type FormCardStyle = 'bordered' | 'elevated' | 'flat';
+export type FormSpacing = 'comfortable' | 'compact';
+
+export type FormSectionId = 'personal' | 'education' | 'skills' | 'commitment' | 'additional';
+
+export interface FormDesignConfig {
+  formTitle: string;
+  formSubtitle: string;
+  declarationText: string;
+  submitButtonText: string;
+  themePreset: FormThemePreset;
+  layoutStyle: FormLayoutStyle;
+  columns: 1 | 2;
+  headerStyle: FormHeaderStyle;
+  cardStyle: FormCardStyle;
+  spacing: FormSpacing;
+  showLogo: boolean;
+  showSectionNumbers: boolean;
+}
+
+export interface FormSectionConfig {
+  id: FormSectionId;
+  title: string;
+  subtitle: string;
+  visible: boolean;
+}
+
+export type BuiltInFieldKey =
+  | 'photo'
+  | 'fullName'
+  | 'fatherName'
+  | 'motherName'
+  | 'dateOfBirth'
+  | 'gender'
+  | 'mobile'
+  | 'altMobile'
+  | 'email'
+  | 'upazila'
+  | 'district'
+  | 'nidOrBirthReg'
+  | 'presentAddress'
+  | 'permanentAddress'
+  | 'qualifications'
+  | 'latestEducation'
+  | 'institutionName'
+  | 'passingYear'
+  | 'groupOrDept'
+  | 'gpa'
+  | 'deviceOwnership'
+  | 'regularComputerUse'
+  | 'computerExperience'
+  | 'banglaTyping'
+  | 'englishTyping'
+  | 'englishTypingSpeed'
+  | 'skill_msWord'
+  | 'skill_msExcel'
+  | 'skill_sendEmail'
+  | 'skill_internetBrowsing'
+  | 'skill_googleDrive'
+  | 'skill_priorOnlineTraining'
+  | 'skill_priorFreelancing'
+  | 'skill_knowMarketplaces'
+  | 'skill_knowFreelancingFields'
+  | 'commit_full30Days'
+  | 'commit_punctualDaily'
+  | 'commit_regularPractice'
+  | 'commit_fourToSixHours'
+  | 'commit_regularClassPledge'
+  | 'commit_useOwnComputer'
+  | 'commit_continueFreelancing'
+  | 'motivation'
+  | 'aboutSelf'
+  | 'specialSkills';
+
+export interface BuiltInFieldConfig {
+  key: BuiltInFieldKey;
+  section: FormSectionId;
+  label: string;
+  placeholder?: string;
+  helpText?: string;
+  visible: boolean;
+  required: boolean;
+  locked?: boolean;
+  colSpan?: 1 | 2;
+}
+
+export type CustomFieldType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'date'
+  | 'select'
+  | 'radio'
+  | 'yes_no';
+
+export interface CustomFieldDef {
+  id: string;
+  section: FormSectionId;
+  label: string;
+  placeholder: string;
+  helpText: string;
+  type: CustomFieldType;
+  options: string[];
+  visible: boolean;
+  required: boolean;
+  colSpan: 1 | 2;
+}
+
+export interface RegistrationFormConfig {
+  version: number;
+  design: FormDesignConfig;
+  sectionOrder: FormSectionId[];
+  sections: Record<FormSectionId, FormSectionConfig>;
+  fields: Record<BuiltInFieldKey, BuiltInFieldConfig>;
+  customFields: CustomFieldDef[];
+}
+
+export type EducationScoringMode = 'highest' | 'sum';
+export type TypingScoringMode = 'separate' | 'any';
+
+export interface RegistrationScoringConfig {
+  version: number;
+  enabled: boolean;
+  passThreshold: number;
+  educationMode: EducationScoringMode;
+  educationPoints: Record<string, number>;
+  devicePoints: Record<string, number>;
+  regularUsePoints: Record<string, number>;
+  experiencePoints: Record<string, number>;
+  typingMode: TypingScoringMode;
+  typingAnyPoints: number;
+  banglaTypingPoints: Record<string, number>;
+  englishTypingPoints: Record<string, number>;
+  typingSpeedPoints: Record<string, number>;
+  genderPoints: Record<string, number>;
+  skillPoints: Record<keyof ApplicantSkillsMap, Record<TriSkillOption, number>>;
+  commitmentPoints: Record<keyof ApplicantCommitmentMap, Record<YesNoOption, number>>;
+  filledBonusPoints: {
+    photo: number;
+    nidOrBirthReg: number;
+    email: number;
+    gpa: number;
+    specialSkills: number;
+    motivation: number;
+  };
+  customFieldOptionPoints: Record<string, Record<string, number>>;
+  customFieldFilledPoints: Record<string, number>;
+}
+
+export interface ScoreBreakdownItem {
+  category: string;
+  label: string;
+  value: string;
+  points: number;
+}
+
+export interface CalculatedApplicantScore {
+  total: number;
+  maxPossible: number;
+  meetsThreshold: boolean;
+  breakdown: ScoreBreakdownItem[];
+}
+

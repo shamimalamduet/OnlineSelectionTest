@@ -98,6 +98,15 @@ service cloud.firestore {
         isStr(data.updatedBy, 1, 160);
     }
 
+    function isValidFormConfig(data) {
+      return data.keys().hasAll(['version', 'configJson', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['version', 'configJson', 'updatedAt', 'updatedBy']) &&
+        data.version is number && data.version >= 1 && data.version <= 100 &&
+        isStr(data.configJson, 2, 120000) &&
+        data.updatedAt is timestamp &&
+        isStr(data.updatedBy, 1, 160);
+    }
+
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'addedBy']) &&
         data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'addedBy']) &&
@@ -137,49 +146,52 @@ service cloud.firestore {
           'deviceOwnership', 'regularComputerUse', 'computerExperience',
           'banglaTyping', 'englishTyping', 'englishTypingSpeed',
           'skills', 'commitment', 'allCommitmentsYes',
-          'motivation', 'aboutSelf', 'specialSkills', 'declarationAccepted',
+          'motivation', 'aboutSelf', 'specialSkills', 'customFields', 'screeningScore',
+          'declarationAccepted',
           'status', 'adminNote', 'reviewedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.applicantId) && data.applicantId.size() <= 64 &&
         isValidId(data.ownerUid) &&
         isOptStr(data, 'ownerEmail', 160) &&
         isStr(data.fullName, 2, 160) &&
-        isStr(data.fatherName, 2, 160) &&
-        isStr(data.motherName, 2, 160) &&
-        isStr(data.dateOfBirth, 4, 20) &&
-        data.gender in ['পুরুষ', 'নারী', 'অন্যান্য'] &&
+        isStr(data.fatherName, 0, 160) &&
+        isStr(data.motherName, 0, 160) &&
+        isStr(data.dateOfBirth, 0, 20) &&
+        data.gender in ['পুরুষ', 'নারী', 'অন্যান্য', ''] &&
         isStr(data.mobile, 10, 20) &&
         isValidMobile(data.normalizedMobile) &&
         isOptStr(data, 'altMobile', 20) &&
         isOptStr(data, 'email', 160) &&
-        isStr(data.presentAddress, 2, 500) &&
-        isStr(data.permanentAddress, 2, 500) &&
-        isStr(data.upazila, 2, 100) &&
-        isStr(data.district, 2, 100) &&
+        isStr(data.presentAddress, 0, 500) &&
+        isStr(data.permanentAddress, 0, 500) &&
+        isStr(data.upazila, 0, 100) &&
+        isStr(data.district, 0, 100) &&
         isOptStr(data, 'nidOrBirthReg', 40) &&
         (!('hasPhoto' in data) || data.hasPhoto is bool) &&
         data.qualifications is list &&
-        data.qualifications.size() >= 1 &&
+        data.qualifications.size() >= 0 &&
         data.qualifications.size() <= 10 &&
-        data.qualifications[0] is string &&
+        (data.qualifications.size() == 0 || data.qualifications[0] is string) &&
         data.qualifications.hasOnly(['SSC / সমমান', 'HSC / সমমান', 'Honours / স্নাতক', 'Masters / স্নাতকোত্তর', 'অন্যান্য']) &&
-        isStr(data.latestEducation, 1, 100) &&
-        isStr(data.institutionName, 2, 200) &&
-        isStr(data.passingYear, 4, 10) &&
+        isStr(data.latestEducation, 0, 100) &&
+        isStr(data.institutionName, 0, 200) &&
+        isStr(data.passingYear, 0, 10) &&
         isOptStr(data, 'groupOrDept', 120) &&
         isOptStr(data, 'gpa', 20) &&
-        isStr(data.deviceOwnership, 2, 60) &&
-        data.regularComputerUse in ['হ্যাঁ', 'না'] &&
-        isStr(data.computerExperience, 2, 60) &&
-        data.banglaTyping in ['হ্যাঁ', 'না'] &&
-        data.englishTyping in ['হ্যাঁ', 'না'] &&
-        isStr(data.englishTypingSpeed, 2, 60) &&
+        isStr(data.deviceOwnership, 0, 60) &&
+        data.regularComputerUse in ['হ্যাঁ', 'না', ''] &&
+        isStr(data.computerExperience, 0, 60) &&
+        data.banglaTyping in ['হ্যাঁ', 'না', ''] &&
+        data.englishTyping in ['হ্যাঁ', 'না', ''] &&
+        isStr(data.englishTypingSpeed, 0, 60) &&
         data.skills is map && data.skills.size() <= 15 &&
         data.commitment is map && data.commitment.size() <= 10 &&
         (!('allCommitmentsYes' in data) || data.allCommitmentsYes is bool) &&
         isOptStr(data, 'motivation', 2000) &&
         isOptStr(data, 'aboutSelf', 1500) &&
         isOptStr(data, 'specialSkills', 1000) &&
+        (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 30)) &&
+        (!('screeningScore' in data) || (data.screeningScore is number && data.screeningScore >= -500 && data.screeningScore <= 10000)) &&
         data.declarationAccepted == true &&
         data.status in ['pending', 'approved', 'rejected', 'shortlisted', 'selected'] &&
         isOptStr(data, 'adminNote', 500) &&
@@ -502,6 +514,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // 1b. Dynamic Registration Form Config & Isolated Admin-Only Scoring Rubric
+    match /formConfigs/{configId} {
+      allow get: if isValidId(configId) && (configId == 'registration' || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(configId) &&
+        configId in ['registration', 'registrationScoring'] &&
+        isValidFormConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(configId) &&
+        configId in ['registration', 'registrationScoring'] &&
+        isValidFormConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if false;
+    }
+
     // 2. Authorized Admins
     match /adminUsers/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
@@ -542,6 +571,7 @@ service cloud.firestore {
         incoming().applicantId == applicantId &&
         incoming().ownerUid == request.auth.uid &&
         incoming().status == 'pending' &&
+        !('screeningScore' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/mobileLocks/$(incoming().normalizedMobile));

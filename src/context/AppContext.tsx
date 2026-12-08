@@ -12,8 +12,16 @@ import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   DEFAULT_SYSTEM_SETTINGS,
   type AdminUser,
+  type RegistrationFormConfig,
+  type RegistrationScoringConfig,
   type SystemSettings,
 } from '../types';
+import {
+  DEFAULT_REGISTRATION_FORM_CONFIG,
+  DEFAULT_SCORING_CONFIG,
+  mergeFormConfig,
+  mergeScoringConfig,
+} from '../lib/formConfig';
 
 export interface ToastItem {
   id: string;
@@ -29,6 +37,10 @@ interface AppContextValue {
   settings: SystemSettings;
   settingsLoaded: boolean;
   refreshSettings: () => Promise<void>;
+  formConfig: RegistrationFormConfig;
+  refreshFormConfig: () => Promise<void>;
+  scoringConfig: RegistrationScoringConfig;
+  refreshScoringConfig: () => Promise<void>;
   loginWithGoogle: () => Promise<User | null>;
   logout: () => Promise<void>;
   notify: (message: string, type?: ToastItem['type']) => void;
@@ -45,6 +57,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [adminRole, setAdminRole] = useState<AdminUser['role'] | null>(null);
   const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [formConfig, setFormConfig] = useState<RegistrationFormConfig>(
+    DEFAULT_REGISTRATION_FORM_CONFIG
+  );
+  const [scoringConfig, setScoringConfig] = useState<RegistrationScoringConfig>(
+    DEFAULT_SCORING_CONFIG
+  );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
@@ -77,9 +95,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshFormConfig = useCallback(async () => {
+    try {
+      const snap = await getDoc(doc(db, 'formConfigs', 'registration'));
+      if (snap.exists()) {
+        const data = snap.data() as { configJson?: string };
+        if (typeof data.configJson === 'string') {
+          setFormConfig(mergeFormConfig(JSON.parse(data.configJson)));
+        } else {
+          setFormConfig(DEFAULT_REGISTRATION_FORM_CONFIG);
+        }
+      } else {
+        setFormConfig(DEFAULT_REGISTRATION_FORM_CONFIG);
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) setQuotaExceeded(true);
+      // Fallback cleanly to defaults
+    }
+  }, []);
+
+  const refreshScoringConfig = useCallback(async () => {
+    try {
+      const snap = await getDoc(doc(db, 'formConfigs', 'registrationScoring'));
+      if (snap.exists()) {
+        const data = snap.data() as { configJson?: string };
+        if (typeof data.configJson === 'string') {
+          setScoringConfig(mergeScoringConfig(JSON.parse(data.configJson)));
+        } else {
+          setScoringConfig(DEFAULT_SCORING_CONFIG);
+        }
+      } else {
+        setScoringConfig(DEFAULT_SCORING_CONFIG);
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) setQuotaExceeded(true);
+    }
+  }, []);
+
   useEffect(() => {
     void refreshSettings();
-  }, [refreshSettings]);
+    void refreshFormConfig();
+  }, [refreshSettings, refreshFormConfig]);
+
+  useEffect(() => {
+    if (authReady && isAdmin) {
+      void refreshScoringConfig();
+    } else if (authReady && !isAdmin) {
+      setScoringConfig(DEFAULT_SCORING_CONFIG);
+    }
+  }, [authReady, isAdmin, refreshScoringConfig]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
@@ -153,6 +217,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         settings,
         settingsLoaded,
         refreshSettings,
+        formConfig,
+        refreshFormConfig,
+        scoringConfig,
+        refreshScoringConfig,
         loginWithGoogle,
         logout,
         notify,

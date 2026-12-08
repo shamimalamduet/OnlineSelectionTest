@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FlaskConical,
   LayoutDashboard,
+  LayoutTemplate,
   LogOut,
   Menu,
   RefreshCw,
@@ -56,6 +57,7 @@ import { ApplicantManagementPanel } from './ApplicantManagementPanel';
 import { ExamManagementPanel } from './ExamManagementPanel';
 import { LiveMonitoringPanel } from './LiveMonitoringPanel';
 import { QuestionBankPanel } from './QuestionBankPanel';
+import { RegistrationFormBuilderPanel } from './RegistrationFormBuilderPanel';
 import { ReportsPanel } from './ReportsPanel';
 import { ResultsManagementPanel } from './ResultsManagementPanel';
 import { SystemSettingsPanel } from './SystemSettingsPanel';
@@ -64,6 +66,7 @@ import { TestExamPanel } from './TestExamPanel';
 type AdminTab =
   | 'dashboard'
   | 'applicants'
+  | 'form_builder'
   | 'questions'
   | 'exams'
   | 'monitoring'
@@ -84,8 +87,13 @@ const TAB_META: Record<AdminTab, { label: string; subtitle: string; icon: React.
   },
   applicants: {
     label: 'আবেদনকারী ব্যবস্থাপনা',
-    subtitle: 'আবেদন যাচাই, অনুমোদন, বাতিল, রিসেট ও এক্সেল রিপোর্ট',
+    subtitle: 'আবেদন যাচাই, স্ক্রিনিং স্কোর, অনুমোদন, বাতিল, রিসেট ও এক্সেল রিপোর্ট',
     icon: Users,
+  },
+  form_builder: {
+    label: 'ফরম ডিজাইন ও স্কোরিং',
+    subtitle: 'নিবন্ধন ফরমের ডিজাইন, দৃশ্যমান ফিল্ড, বাধ্যতামূলক নিয়ম ও ফিল্ডভিত্তিক স্কোর',
+    icon: LayoutTemplate,
   },
   questions: {
     label: 'প্রশ্নব্যাংক',
@@ -127,6 +135,7 @@ const TAB_META: Record<AdminTab, { label: string; subtitle: string; icon: React.
 const NAV_ORDER: AdminTab[] = [
   'dashboard',
   'applicants',
+  'form_builder',
   'questions',
   'exams',
   'monitoring',
@@ -979,6 +988,8 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                 onRefresh={loadAllData}
               />
             )}
+
+            {activeTab === 'form_builder' && <RegistrationFormBuilderPanel />}
 
             {activeTab === 'questions' && (
               <QuestionBankPanel questions={questions} onRefresh={loadAllData} />

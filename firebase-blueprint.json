@@ -88,7 +88,7 @@
         "fatherName": { "type": "string", "maxLength": 160 },
         "motherName": { "type": "string", "maxLength": 160 },
         "dateOfBirth": { "type": "string", "maxLength": 20 },
-        "gender": { "type": "string", "enum": ["পুরুষ", "নারী", "অন্যান্য"] },
+        "gender": { "type": "string", "enum": ["পুরুষ", "নারী", "অন্যান্য", ""] },
         "mobile": { "type": "string", "maxLength": 20 },
         "normalizedMobile": { "type": "string", "maxLength": 11, "minLength": 11, "pattern": "^01[3-9][0-9]{8}$" },
         "altMobile": { "type": "string", "maxLength": 20 },
@@ -106,10 +106,10 @@
         "groupOrDept": { "type": "string", "maxLength": 120 },
         "gpa": { "type": "string", "maxLength": 20 },
         "deviceOwnership": { "type": "string", "maxLength": 60 },
-        "regularComputerUse": { "type": "string", "enum": ["হ্যাঁ", "না"] },
+        "regularComputerUse": { "type": "string", "enum": ["হ্যাঁ", "না", ""] },
         "computerExperience": { "type": "string", "maxLength": 60 },
-        "banglaTyping": { "type": "string", "enum": ["হ্যাঁ", "না"] },
-        "englishTyping": { "type": "string", "enum": ["হ্যাঁ", "না"] },
+        "banglaTyping": { "type": "string", "enum": ["হ্যাঁ", "না", ""] },
+        "englishTyping": { "type": "string", "enum": ["হ্যাঁ", "না", ""] },
         "englishTypingSpeed": { "type": "string", "maxLength": 60 },
         "skills": { "type": "object" },
         "commitment": { "type": "object" },
@@ -117,6 +117,8 @@
         "motivation": { "type": "string", "maxLength": 2000 },
         "aboutSelf": { "type": "string", "maxLength": 1500 },
         "specialSkills": { "type": "string", "maxLength": 1000 },
+        "customFields": { "type": "object" },
+        "screeningScore": { "type": "number" },
         "declarationAccepted": { "type": "boolean" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "shortlisted", "selected"] },
         "adminNote": { "type": "string", "maxLength": 500 },
@@ -528,12 +530,28 @@
         "timestamp": { "type": "string", "format": "date-time" }
       },
       "required": ["action", "actorUid", "actorEmail", "targetType", "targetId", "reason", "timestamp"]
+    },
+    "FormConfig": {
+      "title": "FormConfig",
+      "description": "Admin-managed registration form layout/visibility schema (doc: registration, publicly readable) and isolated screening scoring rubric (doc: registrationScoring, strictly admin-only).",
+      "type": "object",
+      "properties": {
+        "version": { "type": "number" },
+        "configJson": { "type": "string", "maxLength": 120000 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["version", "configJson", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
     "/systemSettings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemSettings" },
       "description": "Portal-wide configurable settings (single active document: main)."
+    },
+    "/formConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/FormConfig" },
+      "description": "Dynamic registration form config (registration = public UI schema; registrationScoring = admin-only scoring weights)."
     },
     "/adminUsers/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },

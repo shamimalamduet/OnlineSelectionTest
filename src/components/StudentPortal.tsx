@@ -46,8 +46,16 @@ interface StudentPortalProps {
 }
 
 export function StudentPortal({ onOpenAdmin }: StudentPortalProps) {
-  const { user, authReady, isAdmin, settings, loginWithGoogle, logout, setQuotaExceeded } =
-    useApp();
+  const {
+    user,
+    authReady,
+    isAdmin,
+    settings,
+    formConfig,
+    loginWithGoogle,
+    logout,
+    setQuotaExceeded,
+  } = useApp();
 
   const [view, setView] = useState<PortalView>('home');
   const [loadingData, setLoadingData] = useState(false);
@@ -829,6 +837,7 @@ export function StudentPortal({ onOpenAdmin }: StudentPortalProps) {
           applicant={myApplicant}
           photoDataUrl={myPhoto}
           settings={settings}
+          formConfig={formConfig}
           onClose={() => setShowPrintSummary(false)}
         />
       )}

@@ -6,14 +6,19 @@ import {
   EMBLEM_IMAGE_PATH,
   SKILL_QUESTIONS,
   type Applicant,
+  type CalculatedApplicantScore,
+  type RegistrationFormConfig,
   type SystemSettings,
 } from '../types';
+import { formatScoreBn } from '../lib/formConfig';
 import { formatDateBn, formatTimestampBn, isSafeImageSrc, toBnDigits } from '../lib/utils';
 
 interface PrintableApplicationSummaryProps {
   applicant: Applicant;
   photoDataUrl?: string | null;
   settings: SystemSettings;
+  formConfig?: RegistrationFormConfig;
+  scoreInfo?: CalculatedApplicantScore | null;
   onClose?: () => void;
   embedded?: boolean;
 }
@@ -22,6 +27,8 @@ export function PrintableApplicationSummary({
   applicant,
   photoDataUrl,
   settings,
+  formConfig,
+  scoreInfo,
   onClose,
   embedded = false,
 }: PrintableApplicationSummaryProps) {
@@ -124,18 +131,21 @@ export function PrintableApplicationSummary({
           ০১. ব্যক্তিগত তথ্য
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm">
-          <InfoRow label="পূর্ণ নাম" value={applicant.fullName} />
-          <InfoRow label="জন্ম তারিখ" value={formatDateBn(applicant.dateOfBirth)} />
-          <InfoRow label="পিতার নাম" value={applicant.fatherName} />
-          <InfoRow label="লিঙ্গ" value={applicant.gender} />
-          <InfoRow label="মাতার নাম" value={applicant.motherName} />
+          <InfoRow label="পূর্ণ নাম" value={applicant.fullName || '—'} />
+          <InfoRow label="জন্ম তারিখ" value={applicant.dateOfBirth ? formatDateBn(applicant.dateOfBirth) : '—'} />
+          <InfoRow label="পিতার নাম" value={applicant.fatherName || '—'} />
+          <InfoRow label="লিঙ্গ" value={applicant.gender || '—'} />
+          <InfoRow label="মাতার নাম" value={applicant.motherName || '—'} />
           <InfoRow label="মোবাইল নম্বর" value={toBnDigits(applicant.normalizedMobile)} mono />
           <InfoRow label="বিকল্প মোবাইল" value={toBnDigits(applicant.altMobile) || '—'} mono />
           <InfoRow label="ই-মেইল" value={applicant.email || '—'} />
           <InfoRow label="NID / জন্মনিবন্ধন" value={toBnDigits(applicant.nidOrBirthReg) || '—'} mono />
-          <InfoRow label="উপজেলা / জেলা" value={`${applicant.upazila}, ${applicant.district}`} />
-          <InfoRow label="বর্তমান ঠিকানা" value={applicant.presentAddress} full />
-          <InfoRow label="স্থায়ী ঠিকানা" value={applicant.permanentAddress} full />
+          <InfoRow
+            label="উপজেলা / জেলা"
+            value={[applicant.upazila, applicant.district].filter(Boolean).join(', ') || '—'}
+          />
+          <InfoRow label="বর্তমান ঠিকানা" value={applicant.presentAddress || '—'} full />
+          <InfoRow label="স্থায়ী ঠিকানা" value={applicant.permanentAddress || '—'} full />
         </div>
       </section>
 
@@ -233,6 +243,45 @@ export function PrintableApplicationSummary({
               <span className="font-semibold text-slate-700">বিশেষ দক্ষতা: </span>
               {applicant.specialSkills}
             </p>
+          )}
+        </section>
+      )}
+
+      {/* Custom Fields (if submitted) */}
+      {applicant.customFields && Object.keys(applicant.customFields).length > 0 && (
+        <section className="mb-6 print-break-inside-avoid">
+          <h3 className="text-sm font-bold text-[#0F294A] pb-1.5 mb-3 border-b border-slate-200">
+            অতিরিক্ত নির্ধারিত তথ্য
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm">
+            {Object.entries(applicant.customFields).map(([cfId, val]) => {
+              const label =
+                formConfig?.customFields.find((c) => c.id === cfId)?.label || cfId;
+              return <InfoRow key={cfId} label={label} value={val || '—'} />;
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Admin-only Screening Score Summary */}
+      {scoreInfo && (
+        <section className="mb-6 print-break-inside-avoid rounded-lg border border-slate-200 bg-slate-50 p-4">
+          <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200">
+            <h3 className="text-xs font-bold text-[#0F294A]">
+              প্রশাসনিক প্রাথমিক স্ক্রিনিং স্কোর (অফিস ব্যবহারের জন্য)
+            </h3>
+            <span className="text-sm font-bold text-[#0F294A] tabular-nums">
+              {formatScoreBn(scoreInfo.total)} / {formatScoreBn(scoreInfo.maxPossible)}
+            </span>
+          </div>
+          {scoreInfo.breakdown.length > 0 && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
+              {scoreInfo.breakdown.map((b, i) => (
+                <span key={`${b.label}-${i}`} className="tabular-nums">
+                  {b.label} ({b.value}): <strong>+{formatScoreBn(b.points)}</strong>
+                </span>
+              ))}
+            </div>
           )}
         </section>
       )}

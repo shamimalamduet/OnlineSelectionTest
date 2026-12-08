@@ -21,7 +21,7 @@ interface ReportsPanelProps {
 }
 
 export function ReportsPanel({ applicants, results, questions }: ReportsPanelProps) {
-  const { settings } = useApp();
+  const { settings, formConfig, scoringConfig } = useApp();
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(true);
   const [printMode, setPrintMode] = useState<'all' | 'selected' | null>(null);
@@ -87,14 +87,16 @@ export function ReportsPanel({ applicants, results, questions }: ReportsPanelPro
           desc={`মোট ${toBnDigits(applicants.length)} জন আবেদনকারীর ব্যক্তিগত, শিক্ষাগত, ১৫টি কম্পিউটার দক্ষতা ও ৭টি অঙ্গীকারসহ এক্সেল রিপোর্ট।`}
           actionLabel="Excel ডাউনলোড (.xlsx)"
           disabled={applicants.length === 0}
-          onClick={() => void exportApplicantsToExcel(applicants)}
+          onClick={() => void exportApplicantsToExcel(applicants, { formConfig, scoringConfig })}
         />
         <ReportCard
           title="অনুমোদিত পরীক্ষার্থীদের তালিকা"
           desc={`পরীক্ষার জন্য অনুমোদিত ও সংক্ষিপ্ত তালিকাভুক্ত ${toBnDigits(approvedApplicants.length)} জন প্রার্থীর তালিকা।`}
           actionLabel="Excel ডাউনলোড (.xlsx)"
           disabled={approvedApplicants.length === 0}
-          onClick={() => void exportApplicantsToExcel(approvedApplicants)}
+          onClick={() =>
+            void exportApplicantsToExcel(approvedApplicants, { formConfig, scoringConfig })
+          }
         />
         <ReportCard
           title="পূর্ণাঙ্গ ফলাফল ও মেধাতালিকা (Excel)"
