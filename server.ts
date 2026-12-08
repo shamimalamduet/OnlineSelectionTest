@@ -1,12 +1,141 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, Type } from '@google/genai';
 import { z } from 'zod';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const BOOTSTRAPPED_ADMIN_EMAIL = 'shamimalam.doict@gmail.com';
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+interface FirebaseAppletConfig {
+  projectId: string;
+  firestoreDatabaseId?: string;
+}
+
+function loadFirebaseAppletConfig(): FirebaseAppletConfig {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
+    return {
+      projectId: parsed.projectId || 'modular-robot-5hnbb',
+      firestoreDatabaseId: parsed.firestoreDatabaseId || '(default)',
+    };
+  } catch {
+    return {
+      projectId: 'modular-robot-5hnbb',
+      firestoreDatabaseId: '(default)',
+    };
+  }
+}
+
+const FIREBASE_CFG = loadFirebaseAppletConfig();
+
+let cachedCerts: Record<string, string> = {};
+let cachedCertsExpiresAt = 0;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (Date.now() < cachedCertsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL, { signal: AbortSignal.timeout(6000) });
+  if (!res.ok) {
+    throw new Error('Could not fetch Firebase public certificates.');
+  }
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  cachedCerts = (await res.json()) as Record<string, string>;
+  cachedCertsExpiresAt = Date.now() + maxAgeSec * 1000;
+  return cachedCerts;
+}
+
+interface VerifiedFirebaseToken {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const json = Buffer.from(padded, 'base64').toString('utf8');
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseToken | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  }>(payloadB64);
+
+  if (!header || !payload || header.alg !== 'RS256' || !header.kid) return null;
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_CFG.projectId}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== FIREBASE_CFG.projectId) return null;
+  if (payload.iss !== expectedIssuer) return null;
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+  if (payload.email_verified !== true || !payload.email) return null;
+
+  const certs = await getFirebasePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) return null;
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signatureBuf = Buffer.from(sigB64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  const valid = verifier.verify(certPem, signatureBuf);
+  if (!valid) return null;
+
+  return {
+    uid: payload.sub,
+    email: payload.email.toLowerCase(),
+    emailVerified: true,
+  };
+}
+
+async function verifyCallerIsAdmin(
+  verified: VerifiedFirebaseToken,
+  rawIdToken: string,
+): Promise<boolean> {
+  if (verified.email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(verified.uid)) return false;
+  try {
+    const dbId = encodeURIComponent(FIREBASE_CFG.firestoreDatabaseId || '(default)');
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_CFG.projectId,
+    )}/databases/${dbId}/documents/adminUsers/${encodeURIComponent(verified.uid)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${rawIdToken}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -90,6 +219,34 @@ const otpVerifySchema = z.object({
   code: z.string().regex(/^\d{6}$/),
 });
 
+const aiQuestionTypeEnum = z.enum([
+  'mcq',
+  'true_false',
+  'fill_blank',
+  'short_answer',
+  'english_typing',
+  'bangla_typing',
+]);
+
+const aiGenerateQuestionsSchema = z.object({
+  command: z.string().trim().min(3).max(1500),
+  category: z.string().trim().min(1).max(120),
+  questionTypes: z.array(aiQuestionTypeEnum).min(1).max(6),
+  count: z.number().int().min(1).max(20),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']),
+  targetLevels: z.array(z.string().trim().min(1).max(60)).max(6).default([]),
+  language: z.enum(['bn', 'en', 'mixed']).default('bn'),
+  defaultMarks: z.number().min(0.5).max(100).default(1),
+  defaultTimeLimitSec: z.number().int().min(10).max(1800).default(60),
+  existingQuestions: z.array(z.string().trim().max(240)).max(150).default([]),
+  avoidDuplicates: z.boolean().default(true),
+});
+
+function sanitizeDifficulty(val: unknown, fallback: 'easy' | 'medium' | 'hard'): 'easy' | 'medium' | 'hard' {
+  if (val === 'easy' || val === 'medium' || val === 'hard') return val;
+  return fallback;
+}
+
 function isSafeHttpsGatewayUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -121,6 +278,371 @@ async function createServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+
+  // Admin-only AI Question Generator route (accepts larger body for existing bank summary)
+  app.post(
+    '/api/ai/generate-questions',
+    express.json({ limit: '256kb' }),
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const authHeader = req.headers.authorization || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'অনুমোদিত অ্যাডমিন লগইন প্রয়োজন।' });
+        return;
+      }
+      const rawToken = authHeader.slice(7).trim();
+      if (!rawToken || rawToken.length > 8192) {
+        res.status(401).json({ error: 'অবৈধ অথেনটিকেশন টোকেন।' });
+        return;
+      }
+
+      let verified: VerifiedFirebaseToken | null = null;
+      try {
+        verified = await verifyFirebaseIdToken(rawToken);
+      } catch {
+        res.status(503).json({ error: 'অথেনটিকেশন যাচাই সেবায় সাময়িক সমস্যা হয়েছে।' });
+        return;
+      }
+      if (!verified) {
+        res.status(401).json({ error: 'সেশনের মেয়াদ শেষ বা অবৈধ। পুনরায় লগইন করুন।' });
+        return;
+      }
+
+      const isAdmin = await verifyCallerIsAdmin(verified, rawToken);
+      if (!isAdmin) {
+        res.status(403).json({ error: 'শুধুমাত্র অনুমোদিত অ্যাডমিন এই এআই মডিউল ব্যবহার করতে পারবেন।' });
+        return;
+      }
+
+      const clientIp = req.ip || 'unknown';
+      if (
+        !checkRateLimit(`ai_q_ip:${clientIp}`, 20, 10 * 60_000) ||
+        !checkRateLimit(`ai_q_uid:${verified.uid}`, 15, 10 * 60_000)
+      ) {
+        res.status(429).json({
+          error: 'অতিরিক্ত এআই অনুরোধ পাঠানো হয়েছে। কয়েক মিনিট পর আবার চেষ্টা করুন।',
+        });
+        return;
+      }
+
+      const parsed = aiGenerateQuestionsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'অনুরোধের তথ্য সঠিক নয়। কমান্ড, ক্যাটাগরি, প্রশ্নের ধরন ও সংখ্যা (১–২০) যাচাই করুন।',
+        });
+        return;
+      }
+
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        res.status(503).json({
+          error: 'সার্ভারে GEMINI_API_KEY কনফিগার করা নেই। পরিবেশ ভ্যারিয়েবল যাচাই করুন।',
+        });
+        return;
+      }
+
+      const input = parsed.data;
+      const existingList =
+        input.avoidDuplicates && input.existingQuestions.length > 0
+          ? input.existingQuestions
+              .filter((q) => q.length > 0)
+              .slice(0, 120)
+              .map((q, idx) => `${idx + 1}. ${q.replace(/\s+/g, ' ').slice(0, 180)}`)
+              .join('\n')
+          : '';
+
+      const allowedTypesText = input.questionTypes.join(', ');
+      const languageInstruction =
+        input.language === 'bn'
+          ? 'All questions, options, and answers MUST be in clear, professional standard Bengali (technical ICT terms like HTML, CPU, RAM, Excel, Fiverr, Upwork, WPM may remain in English). Except english_typing passages must be in English.'
+          : input.language === 'en'
+            ? 'All questions, options, and answers MUST be in clear English (except bangla_typing passages must be in Bengali).'
+            : 'Use mostly clear professional Bengali with natural ICT terms, and include some English questions where appropriate.';
+
+      const difficultyInstruction =
+        input.difficulty === 'mixed'
+          ? 'Distribute overall difficulty across easy (সহজ), medium (মধ্যম), and hard (কঠিন) smoothly.'
+          : `Set overall question difficulty predominantly to "${input.difficulty}".`;
+
+      const targetLevelsText =
+        input.targetLevels.length > 0
+          ? input.targetLevels.join(', ')
+          : 'SSC / সমমান, HSC / সমমান, Honours / স্নাতক, Masters / স্নাতকোত্তর';
+
+      const systemInstruction = `You are a senior ICT & Freelancing Training Examination Setter for the Upazila Information and Communication Technology Office (উপজেলা তথ্য ও যোগাযোগ প্রযুক্তি কার্যালয়, আখাউড়া, ব্রাহ্মণবাড়িয়া, বাংলাদেশ).
+Create strictly accurate, unambiguous, high-quality admission screening examination questions.
+Rules:
+1. Return EXACTLY the requested count of questions in valid JSON matching the schema.
+2. Only use question types from: [${allowedTypesText}].
+3. For "mcq": provide 4 distinct, plausible options (optionA, optionB, optionC, optionD) and set correctAnswer strictly to "A", "B", "C", or "D".
+4. For "true_false": set correctAnswer strictly to "TRUE" (if true / সত্য) or "FALSE" (if false / মিথ্যা). Leave optionA-D empty strings.
+5. For "fill_blank": include "_____" in questionText and set correctAnswer to the concise exact missing word/phrase.
+6. For "short_answer": write a clear focused question and set expectedAnswer to a concise marking guide / model answer. Leave correctAnswer empty.
+7. For "english_typing": provide a realistic 25-45 word English paragraph about freelancing/ICT in typingText, set language to "en", and accuracyRequirement between 80 and 95.
+8. For "bangla_typing": provide a realistic 20-40 word clean Bengali paragraph in typingText, set language to "bn", and accuracyRequirement between 80 and 95.
+9. For EVERY question, thoughtfully evaluate class-level difficulty in "levelDifficulty":
+   - ssc (SSC / সমমান): "easy" | "medium" | "hard"
+   - hsc (HSC / সমমান): "easy" | "medium" | "hard"
+   - honours (Honours / স্নাতক): "easy" | "medium" | "hard"
+   - masters (Masters / স্নাতকোত্তর): "easy" | "medium" | "hard"
+   Remember: a technical concept can be "hard" for SSC, "medium" for HSC, and "easy" for Honours/Masters!
+10. Write "rationale" in 1 short Bengali sentence explaining the correct answer for admin review.
+11. NEVER repeat, copy, or closely paraphrase any question listed in the EXISTING QUESTION BANK section below.`;
+
+      const userPrompt = `Admin Command:
+${input.command}
+
+Configuration:
+- Category: ${input.category}
+- Exact Question Count: ${input.count}
+- Allowed Question Types: ${allowedTypesText}
+- Overall Difficulty Mode: ${input.difficulty} (${difficultyInstruction})
+- Primary Target Class Levels: ${targetLevelsText}
+- Language Rule: ${languageInstruction}
+- Default Marks per Question: ${input.defaultMarks}
+- Default Time Limit (seconds): ${input.defaultTimeLimitSec}
+${
+  existingList
+    ? `\nEXISTING QUESTION BANK (${input.existingQuestions.length} samples — DO NOT DUPLICATE OR PARAPHRASE THESE):\n${existingList}\n`
+    : '\nNo existing bank conflicts provided.'
+}
+Generate ${input.count} brand-new, non-duplicate questions now.`;
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: userPrompt,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      questionText: { type: Type.STRING },
+                      type: {
+                        type: Type.STRING,
+                        enum: [
+                          'mcq',
+                          'true_false',
+                          'fill_blank',
+                          'short_answer',
+                          'english_typing',
+                          'bangla_typing',
+                        ],
+                      },
+                      optionA: { type: Type.STRING },
+                      optionB: { type: Type.STRING },
+                      optionC: { type: Type.STRING },
+                      optionD: { type: Type.STRING },
+                      correctAnswer: { type: Type.STRING },
+                      expectedAnswer: { type: Type.STRING },
+                      typingText: { type: Type.STRING },
+                      accuracyRequirement: { type: Type.NUMBER },
+                      marks: { type: Type.NUMBER },
+                      timeLimitSec: { type: Type.NUMBER },
+                      difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                      category: { type: Type.STRING },
+                      language: { type: Type.STRING, enum: ['bn', 'en'] },
+                      levelDifficulty: {
+                        type: Type.OBJECT,
+                        properties: {
+                          ssc: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                          hsc: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                          honours: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                          masters: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                        },
+                        required: ['ssc', 'hsc', 'honours', 'masters'],
+                      },
+                      rationale: { type: Type.STRING },
+                    },
+                    required: [
+                      'questionText',
+                      'type',
+                      'difficulty',
+                      'language',
+                      'levelDifficulty',
+                      'rationale',
+                    ],
+                  },
+                },
+              },
+              required: ['questions'],
+            },
+          },
+        });
+
+        const rawText = (response.text || '').trim();
+        if (!rawText) {
+          res.status(502).json({ error: 'এআই মডেল থেকে কোনো উত্তর পাওয়া যায়নি। আবার চেষ্টা করুন।' });
+          return;
+        }
+
+        let jsonOut: { questions?: unknown[] };
+        try {
+          jsonOut = JSON.parse(rawText) as { questions?: unknown[] };
+        } catch {
+          res.status(502).json({ error: 'এআই উত্তর পার্স করা যায়নি। আবার চেষ্টা করুন।' });
+          return;
+        }
+
+        const rawList = Array.isArray(jsonOut.questions) ? jsonOut.questions : [];
+        const allowedSet = new Set(input.questionTypes);
+        const fallbackType = input.questionTypes[0];
+        const fallbackDiff: 'easy' | 'medium' | 'hard' =
+          input.difficulty === 'mixed' ? 'medium' : input.difficulty;
+
+        const normalized = rawList
+          .slice(0, 20)
+          .map((item) => {
+            const q = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+            const rawType = typeof q.type === 'string' ? q.type : fallbackType;
+            const typeParsed = aiQuestionTypeEnum.safeParse(rawType);
+            const qType =
+              typeParsed.success && allowedSet.has(typeParsed.data)
+                ? typeParsed.data
+                : fallbackType;
+
+            const questionText = String(q.questionText ?? '').trim().slice(0, 2000);
+            if (!questionText) return null;
+
+            const difficulty = sanitizeDifficulty(q.difficulty, fallbackDiff);
+            const rawLang = q.language === 'en' || q.language === 'bn' ? q.language : null;
+            const language: 'bn' | 'en' =
+              qType === 'english_typing'
+                ? 'en'
+                : qType === 'bangla_typing'
+                  ? 'bn'
+                  : rawLang || (input.language === 'en' ? 'en' : 'bn');
+
+            const optionA = qType === 'mcq' ? String(q.optionA ?? '').trim().slice(0, 500) : '';
+            const optionB = qType === 'mcq' ? String(q.optionB ?? '').trim().slice(0, 500) : '';
+            const optionC = qType === 'mcq' ? String(q.optionC ?? '').trim().slice(0, 500) : '';
+            const optionD = qType === 'mcq' ? String(q.optionD ?? '').trim().slice(0, 500) : '';
+
+            let correctAnswer = String(q.correctAnswer ?? '').trim().slice(0, 1000);
+            if (qType === 'mcq') {
+              const upper = correctAnswer.toUpperCase().replace(/[^ABCD]/g, '').slice(0, 1);
+              correctAnswer = ['A', 'B', 'C', 'D'].includes(upper) ? upper : 'A';
+            } else if (qType === 'true_false') {
+              const lower = correctAnswer.toLowerCase();
+              correctAnswer =
+                lower.includes('মিথ্যা') || lower === 'false' || lower === 'f' ? 'FALSE' : 'TRUE';
+            } else if (qType === 'short_answer' || qType === 'english_typing' || qType === 'bangla_typing') {
+              correctAnswer = '';
+            }
+
+            const expectedAnswer =
+              qType === 'short_answer'
+                ? String(q.expectedAnswer ?? '').trim().slice(0, 3000)
+                : '';
+
+            const typingText =
+              qType === 'english_typing' || qType === 'bangla_typing'
+                ? String(q.typingText ?? '').trim().slice(0, 3000)
+                : '';
+
+            const accRaw = Number(q.accuracyRequirement);
+            const accuracyRequirement =
+              qType === 'english_typing' || qType === 'bangla_typing'
+                ? Number.isFinite(accRaw)
+                  ? Math.min(100, Math.max(50, Math.round(accRaw)))
+                  : 85
+                : 85;
+
+            const marksRaw = Number(q.marks);
+            const marks =
+              Number.isFinite(marksRaw) && marksRaw >= 0.5 && marksRaw <= 100
+                ? Math.round(marksRaw * 2) / 2
+                : input.defaultMarks;
+
+            const timeRaw = Number(q.timeLimitSec);
+            const timeLimitSec =
+              Number.isFinite(timeRaw) && timeRaw >= 10 && timeRaw <= 1800
+                ? Math.round(timeRaw)
+                : input.defaultTimeLimitSec;
+
+            const ld = (q.levelDifficulty && typeof q.levelDifficulty === 'object'
+              ? q.levelDifficulty
+              : {}) as Record<string, unknown>;
+
+            const levelDifficultyTags: Record<string, 'easy' | 'medium' | 'hard'> = {
+              'SSC / সমমান': sanitizeDifficulty(ld.ssc, difficulty),
+              'HSC / সমমান': sanitizeDifficulty(ld.hsc, difficulty),
+              'Honours / স্নাতক': sanitizeDifficulty(ld.honours, difficulty),
+              'Masters / স্নাতকোত্তর': sanitizeDifficulty(ld.masters, difficulty),
+            };
+
+            const targetLevels =
+              input.targetLevels.length > 0
+                ? input.targetLevels.slice(0, 6)
+                : ['SSC / সমমান', 'HSC / সমমান', 'Honours / স্নাতক', 'Masters / স্নাতকোত্তর'];
+
+            const category =
+              String(q.category ?? '').trim().slice(0, 120) || input.category;
+
+            const rationale = String(q.rationale ?? '').trim().slice(0, 400);
+
+            return {
+              questionText,
+              type: qType,
+              optionA,
+              optionB,
+              optionC,
+              optionD,
+              correctAnswer,
+              expectedAnswer,
+              typingText,
+              accuracyRequirement,
+              marks,
+              timeLimitSec,
+              difficulty,
+              category,
+              language,
+              targetLevels,
+              levelDifficultyTags,
+              rationale,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+
+        if (normalized.length === 0) {
+          res.status(502).json({ error: 'বৈধ কোনো প্রশ্ন তৈরি হয়নি। কমান্ড পরিবর্তন করে আবার চেষ্টা করুন।' });
+          return;
+        }
+
+        res.json({
+          questions: normalized,
+          model: 'gemini-4-hydrogen',
+          checkedExistingCount: input.avoidDuplicates ? input.existingQuestions.length : 0,
+        });
+      } catch (err: unknown) {
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+            ? (err as { status: number }).status
+            : 502;
+        if (status === 429) {
+          res.status(429).json({
+            error: 'এআই সেবার সাময়িক সীমা পূর্ণ হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          });
+          return;
+        }
+        console.error('AI question generation failed:', err);
+        res.status(status >= 400 && status < 600 ? status : 502).json({
+          error: 'এআই প্রশ্ন তৈরি করতে ব্যর্থ হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
+        });
+      }
+    },
+  );
 
   app.use(express.json({ limit: '64kb' }));
 

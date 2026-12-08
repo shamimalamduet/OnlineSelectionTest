@@ -47,9 +47,18 @@ export function ApplicantManagementPanel({
   attempts,
   onRefresh,
 }: ApplicantManagementPanelProps) {
-  const { user, settings, formConfig, scoringConfig, notify } = useApp();
+  const {
+    user,
+    settings,
+    formConfig,
+    scoringConfig,
+    registrationForms,
+    formScoringsById,
+    notify,
+  } = useApp();
 
   const [search, setSearch] = useState('');
+  const [formFilter, setFormFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [eduFilter, setEduFilter] = useState<string>('all');
   const [deviceFilter, setDeviceFilter] = useState<string>('all');
@@ -85,18 +94,38 @@ export function ApplicantManagementPanel({
     return map;
   }, [attempts]);
 
+  const formFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    registrationForms.forEach((f) => map.set(f.id, f.title));
+    applicants.forEach((a) => {
+      if (a.formId && !map.has(a.formId)) {
+        map.set(a.formId, a.formTitle || a.formId);
+      }
+    });
+    return Array.from(map.entries());
+  }, [registrationForms, applicants]);
+
   const scoreByApplicant = useMemo(() => {
     const map = new Map<string, CalculatedApplicantScore>();
+    const formsById = new Map(registrationForms.map((f) => [f.id, f.config]));
     applicants.forEach((a) => {
-      map.set(a.applicantId, calculateApplicantScore(a, scoringConfig, formConfig));
+      const aFormCfg = (a.formId ? formsById.get(a.formId) : undefined) || formConfig;
+      const aScoreCfg = (a.formId ? formScoringsById[a.formId] : undefined) || scoringConfig;
+      map.set(a.applicantId, calculateApplicantScore(a, aScoreCfg, aFormCfg));
     });
     return map;
-  }, [applicants, scoringConfig, formConfig]);
+  }, [applicants, registrationForms, formScoringsById, scoringConfig, formConfig]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const minScoreNum = minScore.trim() !== '' ? Number(minScore) : null;
+    const defaultFormId =
+      registrationForms.find((f) => f.isDefault)?.id || registrationForms[0]?.id || 'default';
     const list = applicants.filter((a) => {
+      if (formFilter !== 'all') {
+        const aFid = a.formId || defaultFormId;
+        if (aFid !== formFilter) return false;
+      }
       if (statusFilter !== 'all' && a.status !== statusFilter) return false;
       if (
         eduFilter !== 'all' &&
@@ -151,6 +180,8 @@ export function ApplicantManagementPanel({
   }, [
     applicants,
     search,
+    formFilter,
+    registrationForms,
     statusFilter,
     eduFilter,
     deviceFilter,
@@ -405,6 +436,20 @@ export function ApplicantManagementPanel({
             className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:border-[#0F294A] focus:outline-none"
           />
         </div>
+        {formFilterOptions.length > 1 && (
+          <select
+            value={formFilter}
+            onChange={(e) => setFormFilter(e.target.value)}
+            className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white"
+          >
+            <option value="all">সকল নিবন্ধন ফরম</option>
+            {formFilterOptions.map(([fid, ftitle]) => (
+              <option key={fid} value={fid}>
+                {ftitle}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}

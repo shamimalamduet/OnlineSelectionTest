@@ -43,21 +43,42 @@ type PortalView = 'home' | 'register' | 'dashboard';
 
 interface StudentPortalProps {
   onOpenAdmin: () => void;
+  initialFormId?: string | null;
 }
 
-export function StudentPortal({ onOpenAdmin }: StudentPortalProps) {
+export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps) {
   const {
     user,
     authReady,
     isAdmin,
     settings,
     formConfig,
+    registrationForms,
     loginWithGoogle,
     logout,
     setQuotaExceeded,
   } = useApp();
 
-  const [view, setView] = useState<PortalView>('home');
+  const [view, setView] = useState<PortalView>(initialFormId ? 'register' : 'home');
+  const [selectedFormId, setSelectedFormId] = useState<string | null>(initialFormId || null);
+
+  useEffect(() => {
+    if (initialFormId) {
+      setSelectedFormId(initialFormId);
+      setView('register');
+    }
+  }, [initialFormId]);
+
+  const activeRegForm =
+    (selectedFormId ? registrationForms.find((f) => f.id === selectedFormId) : null) ||
+    registrationForms.find((f) => f.isDefault) ||
+    registrationForms[0] ||
+    null;
+
+  const missingRequestedForm =
+    Boolean(selectedFormId) &&
+    registrationForms.length > 0 &&
+    !registrationForms.some((f) => f.id === selectedFormId);
   const [loadingData, setLoadingData] = useState(false);
   const [myApplicant, setMyApplicant] = useState<Applicant | null>(null);
   const [myPhoto, setMyPhoto] = useState<string | null>(null);
@@ -473,7 +494,39 @@ export function StudentPortal({ onOpenAdmin }: StudentPortalProps) {
         )}
 
         {view === 'register' && (
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-5">
+            {!myApplicant && registrationForms.length > 1 && (
+              <div className="max-w-4xl mx-auto bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+                <p className="text-xs font-bold text-[#0F294A]">
+                  চলমান নিবন্ধন ফরমসমূহ ({toBnDigits(registrationForms.length)}টি) — আপনার কাঙ্ক্ষিত ফরম নির্বাচন করুন:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {registrationForms.map((rf) => {
+                    const isSelected = activeRegForm?.id === rf.id && !missingRequestedForm;
+                    return (
+                      <button
+                        key={rf.id}
+                        type="button"
+                        onClick={() => setSelectedFormId(rf.id)}
+                        className={`px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors text-left ${
+                          isSelected
+                            ? 'bg-[#0F294A] text-white border-[#0F294A]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span>{rf.title}</span>
+                        {!rf.acceptingResponses && (
+                          <span className={`ml-1.5 text-[11px] ${isSelected ? 'text-amber-200' : 'text-amber-700'}`}>
+                            (বন্ধ)
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {myApplicant ? (
               <div className="max-w-2xl mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
                 <CheckCircle2 className="w-10 h-10 text-[#15803D] mx-auto" />
@@ -487,6 +540,7 @@ export function StudentPortal({ onOpenAdmin }: StudentPortalProps) {
                   </strong>{' '}
                   · অবস্থা:{' '}
                   <strong>{APPLICANT_STATUS_LABELS[myApplicant.status]}</strong>
+                  {myApplicant.formTitle ? ` · ফরম: ${myApplicant.formTitle}` : ''}
                 </p>
                 <div className="flex items-center justify-center gap-3 pt-2">
                   <button
@@ -506,8 +560,42 @@ export function StudentPortal({ onOpenAdmin }: StudentPortalProps) {
                   </button>
                 </div>
               </div>
+            ) : missingRequestedForm ? (
+              <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+                <h2 className="text-lg font-bold text-slate-900">
+                  অনুরোধকৃত ফরমটি পাওয়া যায়নি
+                </h2>
+                <p className="text-sm text-slate-600">
+                  লিংকটি সঠিক নয় অথবা ফরমটি মুছে ফেলা হয়েছে। মূল নিবন্ধন ফরম পূরণ করতে নিচের বাটনে ক্লিক করুন।
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSelectedFormId(null)}
+                  className="px-5 py-2 text-sm font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66]"
+                >
+                  মূল নিবন্ধন ফরম খুলুন
+                </button>
+              </div>
+            ) : activeRegForm && !activeRegForm.acceptingResponses ? (
+              <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+                <h2 className="text-lg font-bold text-slate-900">{activeRegForm.title}</h2>
+                <p className="text-sm text-amber-800 font-medium">
+                  এই ফরমে বর্তমানে আবেদন গ্রহণ বন্ধ রয়েছে।
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setView('home')}
+                  className="px-5 py-2 text-sm font-semibold text-[#0F294A] bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200"
+                >
+                  মূল পাতায় ফিরুন
+                </button>
+              </div>
             ) : (
               <StudentRegistrationForm
+                key={activeRegForm?.id || 'default'}
+                customConfig={activeRegForm?.config || formConfig}
+                formId={activeRegForm?.id || 'default'}
+                formTitle={activeRegForm?.title || formConfig.design.formTitle}
                 onCancel={() => setView('home')}
                 onSuccess={(created, photo) => {
                   setMyApplicant(created);

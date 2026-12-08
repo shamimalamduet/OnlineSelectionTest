@@ -18,13 +18,30 @@ function readInitialPortal(): PortalMode {
   return 'student';
 }
 
+function readInitialFormId(): string | null {
+  if (typeof window === 'undefined') return null;
+  const searchParams = new URLSearchParams(window.location.search);
+  const fromSearch = searchParams.get('form');
+  if (fromSearch && /^[a-zA-Z0-9_-]{1,80}$/.test(fromSearch)) return fromSearch;
+  const hash = window.location.hash || '';
+  const qIdx = hash.indexOf('?');
+  if (qIdx >= 0) {
+    const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
+    const fromHash = hashParams.get('form');
+    if (fromHash && /^[a-zA-Z0-9_-]{1,80}$/.test(fromHash)) return fromHash;
+  }
+  return null;
+}
+
 function AppShell() {
   const { quotaExceeded, setQuotaExceeded, notify } = useApp();
   const [portal, setPortal] = useState<PortalMode>(readInitialPortal);
+  const [initialFormId, setInitialFormId] = useState<string | null>(readInitialFormId);
 
   useEffect(() => {
     const onHashChange = () => {
       setPortal(readInitialPortal());
+      setInitialFormId(readInitialFormId());
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -94,7 +111,7 @@ function AppShell() {
       {portal === 'admin' ? (
         <AdminDashboard onBackToPortal={openStudent} />
       ) : (
-        <StudentPortal onOpenAdmin={openAdmin} />
+        <StudentPortal onOpenAdmin={openAdmin} initialFormId={initialFormId} />
       )}
     </>
   );

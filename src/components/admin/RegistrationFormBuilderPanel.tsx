@@ -2,12 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Calculator,
   CheckSquare,
   ChevronDown,
   ChevronUp,
   Eye,
+  LayoutGrid,
+  Link2,
   Lock,
   Monitor,
   Palette,
@@ -39,7 +42,7 @@ import {
   FORM_THEME_PRESETS,
   formatScoreBn,
 } from '../../lib/formConfig';
-import { toBnDigits } from '../../lib/utils';
+import { generateDocId, toBnDigits } from '../../lib/utils';
 import {
   COMMITMENT_QUESTIONS,
   DEVICE_OPTIONS,
@@ -54,12 +57,22 @@ import {
   type FormSectionId,
   type FormThemePreset,
   type RegistrationFormConfig,
+  type RegistrationFormRecord,
   type RegistrationScoringConfig,
   type TriSkillOption,
   type YesNoOption,
 } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { StudentRegistrationForm } from '../StudentRegistrationForm';
+import {
+  buildBlankFormConfig,
+  RegistrationFormsGallery,
+  type NewFormTemplate,
+} from './RegistrationFormsGallery';
+
+interface RegistrationFormBuilderPanelProps {
+  applicants?: Applicant[];
+}
 
 type BuilderSubTab = 'fields' | 'design' | 'scoring' | 'preview';
 
@@ -95,16 +108,58 @@ const EMPTY_CUSTOM_DRAFT: {
   colSpan: 1,
 };
 
-export function RegistrationFormBuilderPanel() {
+export function RegistrationFormBuilderPanel({
+  applicants = [],
+}: RegistrationFormBuilderPanelProps) {
   const {
     user,
     formConfig,
     scoringConfig,
+    registrationForms,
+    formScoringsById,
     refreshFormConfig,
     refreshScoringConfig,
+    refreshRegistrationForms,
     notify,
     setQuotaExceeded,
   } = useApp();
+
+  // Virtual default record when Firestore registrationForms collection is empty
+  const managedForms = useMemo<RegistrationFormRecord[]>(() => {
+    if (registrationForms.length > 0) return registrationForms;
+    return [
+      {
+        id: 'default',
+        title: formConfig.design.formTitle || 'মূল নিবন্ধন ফরম (ডিফল্ট)',
+        description:
+          formConfig.design.formSubtitle ||
+          'ফ্রিল্যান্সিং প্রশিক্ষণার্থী প্রাথমিক নিবন্ধন ফরম',
+        isActive: true,
+        isDefault: true,
+        acceptingResponses: true,
+        version: formConfig.version || 1,
+        config: formConfig,
+        updatedBy: '',
+      },
+    ];
+  }, [registrationForms, formConfig]);
+
+  const [viewMode, setViewMode] = useState<'gallery' | 'editor'>('gallery');
+  const [selectedFormId, setSelectedFormId] = useState<string>('default');
+  const [draftMetaTitle, setDraftMetaTitle] = useState<string>(
+    formConfig.design.formTitle || 'মূল নিবন্ধন ফরম'
+  );
+  const [draftMetaDesc, setDraftMetaDesc] = useState<string>('');
+  const [draftAccepting, setDraftAccepting] = useState<boolean>(true);
+  const [galleryBusy, setGalleryBusy] = useState(false);
+
+  const activeFormRecord = useMemo(
+    () =>
+      managedForms.find((f) => f.id === selectedFormId) ||
+      managedForms.find((f) => f.isDefault) ||
+      managedForms[0],
+    [managedForms, selectedFormId]
+  );
 
   const [subTab, setSubTab] = useState<BuilderSubTab>('fields');
   const [draftForm, setDraftForm] = useState<RegistrationFormConfig>(() =>
@@ -141,11 +196,393 @@ export function RegistrationFormBuilderPanel() {
   const [simSpeed, setSimSpeed] = useState<string>('২০–৩০ WPM');
 
   useEffect(() => {
-    if (!dirty) {
-      setDraftForm(cloneFormConfig(formConfig));
-      setDraftScoring(cloneScoringConfig(scoringConfig));
+    if (!dirty && activeFormRecord) {
+      setDraftForm(cloneFormConfig(activeFormRecord.config));
+      const sc =
+        formScoringsById[activeFormRecord.id] ||
+        (activeFormRecord.isDefault ? scoringConfig : DEFAULT_SCORING_CONFIG);
+      setDraftScoring(cloneScoringConfig(sc));
+      setDraftMetaTitle(activeFormRecord.title);
+      setDraftMetaDesc(activeFormRecord.description || '');
+      setDraftAccepting(activeFormRecord.acceptingResponses !== false);
     }
-  }, [formConfig, scoringConfig, dirty]);
+  }, [activeFormRecord, formScoringsById, scoringConfig, dirty]);
+
+  const openFormInEditor = (rec: RegistrationFormRecord) => {
+    setSelectedFormId(rec.id);
+    setDraftForm(cloneFormConfig(rec.config));
+    const sc =
+      formScoringsById[rec.id] ||
+      (rec.isDefault ? scoringConfig : DEFAULT_SCORING_CONFIG);
+    setDraftScoring(cloneScoringConfig(sc));
+    setDraftMetaTitle(rec.title);
+    setDraftMetaDesc(rec.description || '');
+    setDraftAccepting(rec.acceptingResponses !== false);
+    setDirty(false);
+    setSubTab('fields');
+    setViewMode('editor');
+  };
+
+  const buildShareLink = (formId: string) => {
+    if (typeof window === 'undefined') return `#/?form=${formId}`;
+    return `${window.location.origin}${window.location.pathname}#/?form=${encodeURIComponent(formId)}`;
+  };
+
+  const handleCopyFormLink = (rec: RegistrationFormRecord) => {
+    const url = buildShareLink(rec.id);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(url)
+        .then(() => {
+          notify(`"${rec.title}" ফরমের ডাইরেক্ট লিংক কপি হয়েছে।`, 'success');
+        })
+        .catch(() => {
+          notify(`লিংক: ${url}`, 'info');
+        });
+    } else {
+      notify(`লিংক: ${url}`, 'info');
+    }
+  };
+
+  const handleCreateNewForm = async (params: {
+    title: string;
+    description: string;
+    template: NewFormTemplate;
+    themePreset: FormThemePreset;
+    setAsDefault: boolean;
+  }) => {
+    if (!user) return;
+    setGalleryBusy(true);
+    try {
+      const actor = (user.email || user.uid).slice(0, 160);
+      const newId = generateDocId('FRM').slice(0, 48);
+      const batch = writeBatch(db);
+
+      // Materialize existing default form if collection was previously empty
+      if (registrationForms.length === 0) {
+        const legacyCfgJson = JSON.stringify(formConfig);
+        const legacyScoreJson = JSON.stringify(scoringConfig);
+        batch.set(doc(db, 'registrationForms', 'default'), {
+          id: 'default',
+          title: (formConfig.design.formTitle || 'মূল নিবন্ধন ফরম').slice(0, 180),
+          description: (formConfig.design.formSubtitle || '').slice(0, 500),
+          isActive: true,
+          isDefault: !params.setAsDefault,
+          acceptingResponses: true,
+          version: formConfig.version || 1,
+          configJson: legacyCfgJson,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+        batch.set(doc(db, 'registrationFormScoring', 'default'), {
+          formId: 'default',
+          version: scoringConfig.version || 1,
+          configJson: legacyScoreJson,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      } else if (params.setAsDefault) {
+        registrationForms.forEach((f) => {
+          if (f.isDefault) {
+            batch.set(doc(db, 'registrationForms', f.id), {
+              id: f.id,
+              title: f.title.slice(0, 180),
+              description: (f.description || '').slice(0, 500),
+              isActive: f.isActive,
+              isDefault: false,
+              acceptingResponses: f.acceptingResponses,
+              version: f.version || 1,
+              configJson: JSON.stringify(f.config),
+              createdAt: f.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+              updatedBy: actor,
+            });
+          }
+        });
+      }
+
+      let createdConfig: RegistrationFormConfig;
+      let createdScoring: RegistrationScoringConfig;
+
+      if (params.template === 'blank') {
+        createdConfig = buildBlankFormConfig(
+          params.title,
+          params.description,
+          params.themePreset
+        );
+        createdScoring = cloneScoringConfig(DEFAULT_SCORING_CONFIG);
+        createdScoring.enabled = false;
+      } else if (params.template === 'clone_default') {
+        createdConfig = cloneFormConfig(formConfig);
+        createdConfig.design.formTitle = params.title;
+        if (params.description) createdConfig.design.formSubtitle = params.description;
+        createdConfig.design.themePreset = params.themePreset;
+        createdScoring = cloneScoringConfig(scoringConfig);
+      } else {
+        createdConfig = cloneFormConfig(DEFAULT_REGISTRATION_FORM_CONFIG);
+        createdConfig.design.formTitle = params.title;
+        if (params.description) createdConfig.design.formSubtitle = params.description;
+        createdConfig.design.themePreset = params.themePreset;
+        createdScoring = cloneScoringConfig(DEFAULT_SCORING_CONFIG);
+      }
+
+      const cfgJson = JSON.stringify(createdConfig);
+      const scoreJson = JSON.stringify(createdScoring);
+
+      batch.set(doc(db, 'registrationForms', newId), {
+        id: newId,
+        title: params.title.slice(0, 180),
+        description: params.description.slice(0, 500),
+        isActive: true,
+        isDefault: params.setAsDefault,
+        acceptingResponses: true,
+        version: createdConfig.version || 1,
+        configJson: cfgJson,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor,
+      });
+
+      batch.set(doc(db, 'registrationFormScoring', newId), {
+        formId: newId,
+        version: createdScoring.version || 1,
+        configJson: scoreJson,
+        updatedAt: serverTimestamp(),
+        updatedBy: actor,
+      });
+
+      if (params.setAsDefault) {
+        batch.set(doc(db, 'formConfigs', 'registration'), {
+          version: createdConfig.version || 1,
+          configJson: cfgJson,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+        batch.set(doc(db, 'formConfigs', 'registrationScoring'), {
+          version: createdScoring.version || 1,
+          configJson: scoreJson,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      }
+
+      await batch.commit();
+
+      await recordAuditLog({
+        action: 'CREATE_REGISTRATION_FORM',
+        targetType: 'registrationForms',
+        targetId: newId,
+        reason: `নতুন নিবন্ধন ফরম তৈরি: ${params.title}`,
+        metadata: JSON.stringify({
+          template: params.template,
+          theme: params.themePreset,
+          isDefault: params.setAsDefault,
+        }),
+      });
+
+      await Promise.all([
+        refreshRegistrationForms(),
+        params.setAsDefault ? refreshFormConfig() : Promise.resolve(),
+        params.setAsDefault ? refreshScoringConfig() : Promise.resolve(),
+      ]);
+
+      openFormInEditor({
+        id: newId,
+        title: params.title,
+        description: params.description,
+        isActive: true,
+        isDefault: params.setAsDefault,
+        acceptingResponses: true,
+        version: createdConfig.version || 1,
+        config: createdConfig,
+        updatedBy: actor,
+      });
+      setDraftScoring(cloneScoringConfig(createdScoring));
+      notify(`"${params.title}" ফরমটি তৈরি হয়েছে — এখন ফিল্ড ও ডিজাইন সাজান।`, 'success');
+    } catch (err) {
+      if (isQuotaExceededError(err)) setQuotaExceeded(true);
+      handleFirestoreError(err, OperationType.WRITE, 'registrationForms');
+    } finally {
+      setGalleryBusy(false);
+    }
+  };
+
+  const handleDuplicateForm = async (source: RegistrationFormRecord) => {
+    if (!user) return;
+    setGalleryBusy(true);
+    try {
+      const actor = (user.email || user.uid).slice(0, 160);
+      const newId = generateDocId('FRM').slice(0, 48);
+      const copyTitle = `${source.title} (কপি)`.slice(0, 180);
+      const copyCfg = cloneFormConfig(source.config);
+      copyCfg.design.formTitle = copyTitle;
+      const srcScoring =
+        formScoringsById[source.id] ||
+        (source.isDefault ? scoringConfig : DEFAULT_SCORING_CONFIG);
+
+      const batch = writeBatch(db);
+      if (registrationForms.length === 0 && source.id === 'default') {
+        batch.set(doc(db, 'registrationForms', 'default'), {
+          id: 'default',
+          title: source.title.slice(0, 180),
+          description: (source.description || '').slice(0, 500),
+          isActive: true,
+          isDefault: true,
+          acceptingResponses: source.acceptingResponses,
+          version: source.version || 1,
+          configJson: JSON.stringify(source.config),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+        batch.set(doc(db, 'registrationFormScoring', 'default'), {
+          formId: 'default',
+          version: srcScoring.version || 1,
+          configJson: JSON.stringify(srcScoring),
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      }
+
+      batch.set(doc(db, 'registrationForms', newId), {
+        id: newId,
+        title: copyTitle,
+        description: (source.description || '').slice(0, 500),
+        isActive: true,
+        isDefault: false,
+        acceptingResponses: true,
+        version: copyCfg.version || 1,
+        configJson: JSON.stringify(copyCfg),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor,
+      });
+      batch.set(doc(db, 'registrationFormScoring', newId), {
+        formId: newId,
+        version: srcScoring.version || 1,
+        configJson: JSON.stringify(srcScoring),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor,
+      });
+      await batch.commit();
+      await refreshRegistrationForms();
+      notify(`"${copyTitle}" তৈরি হয়েছে।`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'registrationForms');
+    } finally {
+      setGalleryBusy(false);
+    }
+  };
+
+  const handleToggleAccepting = async (target: RegistrationFormRecord) => {
+    if (!user) return;
+    setGalleryBusy(true);
+    try {
+      const actor = (user.email || user.uid).slice(0, 160);
+      const nextVal = !target.acceptingResponses;
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'registrationForms', target.id), {
+        id: target.id,
+        title: target.title.slice(0, 180),
+        description: (target.description || '').slice(0, 500),
+        isActive: true,
+        isDefault: target.isDefault,
+        acceptingResponses: nextVal,
+        version: target.version || 1,
+        configJson: JSON.stringify(target.config),
+        createdAt: target.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor,
+      });
+      await batch.commit();
+      await refreshRegistrationForms();
+      notify(
+        nextVal ? 'এই ফরমে আবেদন গ্রহণ চালু করা হয়েছে।' : 'এই ফরমে আবেদন গ্রহণ বন্ধ করা হয়েছে।',
+        'info'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `registrationForms/${target.id}`);
+    } finally {
+      setGalleryBusy(false);
+    }
+  };
+
+  const handleSetDefaultForm = async (target: RegistrationFormRecord) => {
+    if (!user) return;
+    setGalleryBusy(true);
+    try {
+      const actor = (user.email || user.uid).slice(0, 160);
+      const batch = writeBatch(db);
+      registrationForms.forEach((f) => {
+        const shouldBeDefault = f.id === target.id;
+        if (f.isDefault !== shouldBeDefault) {
+          batch.set(doc(db, 'registrationForms', f.id), {
+            id: f.id,
+            title: f.title.slice(0, 180),
+            description: (f.description || '').slice(0, 500),
+            isActive: true,
+            isDefault: shouldBeDefault,
+            acceptingResponses: f.acceptingResponses,
+            version: f.version || 1,
+            configJson: JSON.stringify(f.config),
+            createdAt: f.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            updatedBy: actor,
+          });
+        }
+      });
+
+      const targetScoring = formScoringsById[target.id] || scoringConfig;
+      batch.set(doc(db, 'formConfigs', 'registration'), {
+        version: target.config.version || 1,
+        configJson: JSON.stringify(target.config),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor,
+      });
+      batch.set(doc(db, 'formConfigs', 'registrationScoring'), {
+        version: targetScoring.version || 1,
+        configJson: JSON.stringify(targetScoring),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor,
+      });
+      await batch.commit();
+
+      await Promise.all([
+        refreshRegistrationForms(),
+        refreshFormConfig(),
+        refreshScoringConfig(),
+      ]);
+      notify(`"${target.title}" এখন মূল পোর্টালের ডিফল্ট ফরম।`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `registrationForms/${target.id}`);
+    } finally {
+      setGalleryBusy(false);
+    }
+  };
+
+  const handleDeleteForm = async (target: RegistrationFormRecord) => {
+    if (!user || target.isDefault) return;
+    setGalleryBusy(true);
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'registrationForms', target.id));
+      batch.delete(doc(db, 'registrationFormScoring', target.id));
+      await batch.commit();
+      await recordAuditLog({
+        action: 'DELETE_REGISTRATION_FORM',
+        targetType: 'registrationForms',
+        targetId: target.id,
+        reason: `নিবন্ধন ফরম মুছে ফেলা: ${target.title}`,
+      });
+      await refreshRegistrationForms();
+      notify(`"${target.title}" ফরমটি মুছে ফেলা হয়েছে।`, 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `registrationForms/${target.id}`);
+    } finally {
+      setGalleryBusy(false);
+    }
+  };
 
   const updateForm = (updater: (prev: RegistrationFormConfig) => RegistrationFormConfig) => {
     setDraftForm((prev) => updater(prev));
@@ -217,7 +654,7 @@ export function RegistrationFormBuilderPanel() {
   ]);
 
   const handleSaveAll = async () => {
-    if (!user) return;
+    if (!user || !activeFormRecord) return;
     const formJson = JSON.stringify(draftForm);
     const scoringJson = JSON.stringify(draftScoring);
     if (formJson.length > 118000 || scoringJson.length > 118000) {
@@ -225,31 +662,67 @@ export function RegistrationFormBuilderPanel() {
       return;
     }
 
+    const finalTitle = (
+      draftMetaTitle.trim() ||
+      draftForm.design.formTitle.trim() ||
+      'নিবন্ধন ফরম'
+    ).slice(0, 180);
+    const finalDesc = draftMetaDesc.trim().slice(0, 500);
+    const targetId = activeFormRecord.id;
+    const isDefaultTarget = activeFormRecord.isDefault || registrationForms.length === 0;
+
     setSaving(true);
     try {
       const actor = (user.email || user.uid).slice(0, 160);
       const batch = writeBatch(db);
-      // Public form UI/visibility schema (contains ZERO scoring weights)
-      batch.set(doc(db, 'formConfigs', 'registration'), {
+
+      // Persist multi-form public schema document
+      batch.set(doc(db, 'registrationForms', targetId), {
+        id: targetId,
+        title: finalTitle,
+        description: finalDesc,
+        isActive: true,
+        isDefault: isDefaultTarget,
+        acceptingResponses: draftAccepting,
         version: draftForm.version || 1,
         configJson: formJson,
+        createdAt: activeFormRecord.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
         updatedBy: actor,
       });
-      // Strictly Admin-Only isolated scoring rubric
-      batch.set(doc(db, 'formConfigs', 'registrationScoring'), {
+
+      // Persist strictly Admin-Only isolated scoring rubric per form
+      batch.set(doc(db, 'registrationFormScoring', targetId), {
+        formId: targetId,
         version: draftScoring.version || 1,
         configJson: scoringJson,
         updatedAt: serverTimestamp(),
         updatedBy: actor,
       });
+
+      // Keep legacy default formConfigs in sync whenever saving the default form
+      if (isDefaultTarget) {
+        batch.set(doc(db, 'formConfigs', 'registration'), {
+          version: draftForm.version || 1,
+          configJson: formJson,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+        batch.set(doc(db, 'formConfigs', 'registrationScoring'), {
+          version: draftScoring.version || 1,
+          configJson: scoringJson,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      }
+
       await batch.commit();
 
       await recordAuditLog({
         action: 'UPDATE_REGISTRATION_FORM_CONFIG',
-        targetType: 'formConfigs',
-        targetId: 'registration',
-        reason: 'রেজিস্ট্রেশন ফরম ডিজাইন, ফিল্ড দৃশ্যমানতা ও স্কোরিং নিয়মাবলি হালনাগাদ করা হয়েছে',
+        targetType: 'registrationForms',
+        targetId,
+        reason: `নিবন্ধন ফরম হালনাগাদ: ${finalTitle}`,
         metadata: JSON.stringify({
           theme: draftForm.design.themePreset,
           layout: draftForm.design.layoutStyle,
@@ -258,16 +731,22 @@ export function RegistrationFormBuilderPanel() {
           customFields: visibleFieldsSummary.customCount,
           scoringEnabled: draftScoring.enabled,
           maxPossibleScore,
+          acceptingResponses: draftAccepting,
+          isDefault: isDefaultTarget,
         }),
       });
 
-      await Promise.all([refreshFormConfig(), refreshScoringConfig()]);
+      await Promise.all([
+        refreshRegistrationForms(),
+        refreshFormConfig(),
+        refreshScoringConfig(),
+      ]);
       setDirty(false);
-      notify('রেজিস্ট্রেশন ফরম ও স্কোরিং সেটিংস সফলভাবে সংরক্ষিত হয়েছে।', 'success');
+      notify(`"${finalTitle}" ফরম ও স্কোরিং সফলভাবে সংরক্ষিত হয়েছে।`, 'success');
     } catch (err) {
       if (isQuotaExceededError(err)) setQuotaExceeded(true);
       try {
-        handleFirestoreError(err, OperationType.WRITE, 'formConfigs/registration');
+        handleFirestoreError(err, OperationType.WRITE, `registrationForms/${targetId}`);
       } catch {
         notify('সেটিংস সংরক্ষণ করা যায়নি। আপনার অ্যাডমিন অনুমতি যাচাই করুন।', 'error');
       }
@@ -434,15 +913,107 @@ export function RegistrationFormBuilderPanel() {
     { id: 'preview', label: 'লাইভ প্রিভিউ', icon: Eye },
   ];
 
+  if (viewMode === 'gallery') {
+    return (
+      <RegistrationFormsGallery
+        forms={managedForms}
+        scoringsById={formScoringsById}
+        fallbackDefaultScoring={scoringConfig}
+        applicants={applicants}
+        busy={galleryBusy}
+        onEditForm={openFormInEditor}
+        onCreateForm={handleCreateNewForm}
+        onDuplicateForm={handleDuplicateForm}
+        onToggleAccepting={handleToggleAccepting}
+        onSetDefault={handleSetDefaultForm}
+        onDeleteForm={handleDeleteForm}
+        onCopyLink={handleCopyFormLink}
+      />
+    );
+  }
+
   return (
     <div className="space-y-5">
+      {/* Multi-form Switcher Breadcrumb Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setViewMode('gallery')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#0F294A] hover:underline"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <LayoutGrid className="w-3.5 h-3.5" />
+            সকল ফরম ({toBnDigits(managedForms.length)})
+          </button>
+          <span className="text-slate-300">/</span>
+          <select
+            value={activeFormRecord?.id || 'default'}
+            onChange={(e) => {
+              const target = managedForms.find((f) => f.id === e.target.value);
+              if (target) openFormInEditor(target);
+            }}
+            aria-label="ফরম পরিবর্তন করুন"
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900 max-w-[260px]"
+          >
+            {managedForms.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.title} {f.isDefault ? '(ডিফল্ট)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={draftAccepting}
+              onChange={(e) => {
+                setDraftAccepting(e.target.checked);
+                setDirty(true);
+              }}
+              className="rounded border-slate-300 text-[#15803D]"
+            />
+            {draftAccepting ? (
+              <span className="text-[#15803D] font-semibold">আবেদন গ্রহণ চালু</span>
+            ) : (
+              <span className="text-amber-700 font-semibold">আবেদন গ্রহণ বন্ধ</span>
+            )}
+          </label>
+          {activeFormRecord && (
+            <button
+              type="button"
+              onClick={() => handleCopyFormLink(activeFormRecord)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              লিংক কপি
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Top Action Bar */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-bold text-[#0F294A]">
-            রেজিস্ট্রেশন ফরম ডিজাইনার ও স্ক্রিনিং স্কোরিং
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+        <div className="flex-1 min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={draftMetaTitle}
+              maxLength={180}
+              onChange={(e) => {
+                setDraftMetaTitle(e.target.value);
+                setDirty(true);
+              }}
+              placeholder="ফরমের নাম..."
+              className="text-base font-bold text-[#0F294A] border-b border-transparent hover:border-slate-300 focus:border-[#0F294A] focus:outline-none bg-transparent min-w-[220px] max-w-md"
+            />
+            {activeFormRecord?.isDefault && (
+              <span className="text-[11px] font-bold text-[#0F294A]">★ ডিফল্ট ফরম</span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 tabular-nums">
             দৃশ্যমান ফিল্ড: {toBnDigits(visibleFieldsSummary.visible)} /{' '}
             {toBnDigits(visibleFieldsSummary.total)} · বাধ্যতামূলক:{' '}
             {toBnDigits(visibleFieldsSummary.required)} · কাস্টম ফিল্ড:{' '}
@@ -453,7 +1024,7 @@ export function RegistrationFormBuilderPanel() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {dirty && (
             <span className="text-xs font-semibold text-amber-700 mr-1">
               অসংরক্ষিত পরিবর্তন রয়েছে

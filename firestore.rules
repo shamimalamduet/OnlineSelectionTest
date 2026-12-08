@@ -107,6 +107,51 @@ service cloud.firestore {
         isStr(data.updatedBy, 1, 160);
     }
 
+    function isValidQuestionCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'description', 'createdAt', 'updatedAt', 'createdBy']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'createdAt', 'updatedAt', 'createdBy']) &&
+        isValidId(data.id) &&
+        isStr(data.name, 1, 120) &&
+        isStr(data.description, 0, 300) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isStr(data.createdBy, 1, 160);
+    }
+
+    function isValidRegistrationForm(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'isActive', 'isDefault',
+          'acceptingResponses', 'version', 'configJson',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'isActive', 'isDefault',
+          'acceptingResponses', 'version', 'configJson',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) && data.id.size() <= 80 &&
+        isStr(data.title, 1, 180) &&
+        isStr(data.description, 0, 500) &&
+        data.isActive is bool &&
+        data.isDefault is bool &&
+        data.acceptingResponses is bool &&
+        data.version is number && data.version >= 1 && data.version <= 100 &&
+        isStr(data.configJson, 2, 120000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isStr(data.updatedBy, 1, 160);
+    }
+
+    function isValidRegistrationFormScoring(data) {
+      return data.keys().hasAll(['formId', 'version', 'configJson', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['formId', 'version', 'configJson', 'updatedAt', 'updatedBy']) &&
+        isValidId(data.formId) && data.formId.size() <= 80 &&
+        data.version is number && data.version >= 1 && data.version <= 100 &&
+        isStr(data.configJson, 2, 120000) &&
+        data.updatedAt is timestamp &&
+        isStr(data.updatedBy, 1, 160);
+    }
+
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'addedBy']) &&
         data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'addedBy']) &&
@@ -147,6 +192,7 @@ service cloud.firestore {
           'banglaTyping', 'englishTyping', 'englishTypingSpeed',
           'skills', 'commitment', 'allCommitmentsYes',
           'motivation', 'aboutSelf', 'specialSkills', 'customFields', 'screeningScore',
+          'formId', 'formTitle',
           'declarationAccepted',
           'status', 'adminNote', 'reviewedBy', 'createdAt', 'updatedAt'
         ]) &&
@@ -192,6 +238,8 @@ service cloud.firestore {
         isOptStr(data, 'specialSkills', 1000) &&
         (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 30)) &&
         (!('screeningScore' in data) || (data.screeningScore is number && data.screeningScore >= -500 && data.screeningScore <= 10000)) &&
+        isOptStr(data, 'formId', 80) &&
+        isOptStr(data, 'formTitle', 200) &&
         data.declarationAccepted == true &&
         data.status in ['pending', 'approved', 'rejected', 'shortlisted', 'selected'] &&
         isOptStr(data, 'adminNote', 500) &&
@@ -219,6 +267,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'questionText', 'type', 'optionA', 'optionB', 'optionC', 'optionD',
           'marks', 'timeLimitSec', 'difficulty', 'category', 'language',
+          'targetLevels', 'levelDifficultyTags',
           'typingText', 'accuracyRequirement', 'evaluationType', 'enabled',
           'createdAt', 'updatedAt', 'createdBy'
         ]) &&
@@ -233,6 +282,8 @@ service cloud.firestore {
         data.difficulty in ['easy', 'medium', 'hard'] &&
         isStr(data.category, 1, 120) &&
         data.language in ['bn', 'en'] &&
+        (!('targetLevels' in data) || (data.targetLevels is list && data.targetLevels.size() <= 10 && (data.targetLevels.size() == 0 || data.targetLevels[0] is string))) &&
+        (!('levelDifficultyTags' in data) || (data.levelDifficultyTags is map && data.levelDifficultyTags.size() <= 10)) &&
         isOptStr(data, 'typingText', 3000) &&
         (!('accuracyRequirement' in data) || (data.accuracyRequirement is number && data.accuracyRequirement >= 0 && data.accuracyRequirement <= 100)) &&
         data.evaluationType in ['auto', 'manual'] &&
@@ -529,6 +580,61 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isAdmin();
       allow delete: if false;
+    }
+
+    // 1c. Multiple Google-Forms-Style Registration Forms (active forms publicly readable)
+    match /registrationForms/{formId} {
+      allow get: if isValidId(formId) && (existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
+      allow create: if isValidId(formId) &&
+        isValidRegistrationForm(incoming()) &&
+        incoming().id == formId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(formId) &&
+        isValidRegistrationForm(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isValidId(formId) && isAdmin();
+    }
+
+    // 1d. Isolated Admin-Only Scoring Rubrics per Registration Form
+    match /registrationFormScoring/{formId} {
+      allow get: if isValidId(formId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(formId) &&
+        isValidRegistrationFormScoring(incoming()) &&
+        incoming().formId == formId &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(formId) &&
+        isValidRegistrationFormScoring(incoming()) &&
+        incoming().formId == existing().formId &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isValidId(formId) && isAdmin();
+    }
+
+    // 1e. Admin-Managed Question Bank Categories
+    match /questionCategories/{categoryId} {
+      allow get: if isValidId(categoryId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(categoryId) &&
+        isValidQuestionCategory(incoming()) &&
+        incoming().id == categoryId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(categoryId) &&
+        isValidQuestionCategory(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isValidId(categoryId) && isAdmin();
     }
 
     // 2. Authorized Admins

@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  deleteDoc,
   doc,
   serverTimestamp,
+  setDoc,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -11,6 +13,8 @@ import {
   Edit3,
   Eye,
   FileSpreadsheet,
+  FolderOpen,
+  FolderPlus,
   Plus,
   Search,
   Sparkles,
@@ -27,17 +31,30 @@ import {
 import { generateDocId, toBnDigits } from '../../lib/utils';
 import {
   DIFFICULTY_LABELS,
+  QUESTION_CLASS_LEVELS,
+  QUESTION_CLASS_SHORT_LABELS,
   QUESTION_TYPE_LABELS,
+  STARTER_QUESTION_CATEGORIES,
   type DifficultyLevel,
+  type QuestionCategory,
+  type QuestionClassLevel,
   type QuestionType,
   type QuestionWithKey,
 } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { ExcelQuestionImportModal } from './ExcelQuestionImportModal';
+import { AiQuestionGeneratorModal } from './AiQuestionGeneratorModal';
 
 interface QuestionBankPanelProps {
   questions: QuestionWithKey[];
+  savedCategories?: QuestionCategory[];
   onRefresh: () => Promise<void>;
+}
+
+function difficultyColorClass(d: DifficultyLevel): string {
+  if (d === 'easy') return 'text-[#15803D]';
+  if (d === 'hard') return 'text-[#B91C1C]';
+  return 'text-[#B45309]';
 }
 
 const STARTER_SAMPLE_QUESTIONS: Array<{
@@ -172,12 +189,17 @@ const STARTER_SAMPLE_QUESTIONS: Array<{
   },
 ];
 
-export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelProps) {
+export function QuestionBankPanel({
+  questions,
+  savedCategories = [],
+  onRefresh,
+}: QuestionBankPanelProps) {
   const { user, notify } = useApp();
 
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<string>('all');
   const [filterDiff, setFilterDiff] = useState<string>('all');
+  const [filterClassLevel, setFilterClassLevel] = useState<string>('all');
   const [filterCat, setFilterCat] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
 
@@ -185,22 +207,48 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
   const [editing, setEditing] = useState<QuestionWithKey | null>(null);
   const [previewQ, setPreviewQ] = useState<QuestionWithKey | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [catManagerOpen, setCatManagerOpen] = useState(false);
+  const [showCatStrip, setShowCatStrip] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<QuestionWithKey | null>(null);
   const [busy, setBusy] = useState(false);
 
   const categories = useMemo(() => {
     const s = new Set<string>();
-    questions.forEach((q) => {
-      if (q.category) s.add(q.category);
+    savedCategories.forEach((c) => {
+      if (c.name?.trim()) s.add(c.name.trim());
     });
-    return Array.from(s).sort();
-  }, [questions]);
+    questions.forEach((q) => {
+      if (q.category?.trim()) s.add(q.category.trim());
+    });
+    return Array.from(s).sort((a, b) => a.localeCompare(b, 'bn'));
+  }, [questions, savedCategories]);
+
+  const categoryCounts = useMemo(() => {
+    const map = new Map<string, { total: number; easy: number; medium: number; hard: number }>();
+    categories.forEach((c) => map.set(c, { total: 0, easy: 0, medium: 0, hard: 0 }));
+    questions.forEach((q) => {
+      const cat = q.category?.trim() || 'অন্যান্য';
+      const entry = map.get(cat) || { total: 0, easy: 0, medium: 0, hard: 0 };
+      entry.total += 1;
+      entry[q.difficulty] += 1;
+      map.set(cat, entry);
+    });
+    return map;
+  }, [categories, questions]);
 
   const filtered = useMemo(() => {
     const qLower = search.trim().toLowerCase();
     return questions.filter((item) => {
       if (filterType !== 'all' && item.type !== filterType) return false;
-      if (filterDiff !== 'all' && item.difficulty !== filterDiff) return false;
+      if (filterClassLevel !== 'all') {
+        const levelDiff = item.levelDifficultyTags?.[filterClassLevel];
+        const inTargets = item.targetLevels?.includes(filterClassLevel);
+        if (!levelDiff && !inTargets) return false;
+        if (filterDiff !== 'all' && (levelDiff || item.difficulty) !== filterDiff) return false;
+      } else if (filterDiff !== 'all' && item.difficulty !== filterDiff) {
+        return false;
+      }
       if (filterCat !== 'all' && item.category !== filterCat) return false;
       if (filterStatus === 'enabled' && !item.enabled) return false;
       if (filterStatus === 'disabled' && item.enabled) return false;
@@ -210,7 +258,7 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
       }
       return true;
     });
-  }, [questions, search, filterType, filterDiff, filterCat, filterStatus]);
+  }, [questions, search, filterType, filterDiff, filterClassLevel, filterCat, filterStatus]);
 
   const totalEnabledMarks = useMemo(
     () => questions.filter((q) => q.enabled).reduce((s, q) => s + q.marks, 0),
@@ -248,6 +296,10 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
         difficulty: q.difficulty,
         category: q.category,
         language: q.language,
+        ...(q.targetLevels && q.targetLevels.length > 0 ? { targetLevels: q.targetLevels } : {}),
+        ...(q.levelDifficultyTags && Object.keys(q.levelDifficultyTags).length > 0
+          ? { levelDifficultyTags: q.levelDifficultyTags }
+          : {}),
         typingText: q.typingText || '',
         accuracyRequirement: q.accuracyRequirement ?? 75,
         evaluationType: q.evaluationType,
@@ -357,6 +409,22 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setAiModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            এআই প্রশ্ন তৈরি (AI)
+          </button>
+          <button
+            type="button"
+            onClick={() => setCatManagerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0F294A] bg-[#F2F6FA] border border-slate-300 rounded-lg hover:bg-[#E7EEF6] whitespace-nowrap"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            ক্যাটাগরি ({toBnDigits(categories.length)})
+          </button>
+          <button
+            type="button"
             onClick={() => void downloadSampleQuestionTemplate()}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
@@ -366,10 +434,10 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#14532D] bg-[#ECFDF3] border border-[#BBF7D0] rounded-lg hover:bg-[#DCFCE7] whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#14532D] bg-[#ECFDF3] border border-[#BBF7D0] rounded-lg hover:bg-[#DCFCE7] whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            এক্সেল ইমপোর্ট (কলাম ম্যাপিং)
+            এক্সেল ইমপোর্ট
           </button>
           <button
             type="button"
@@ -378,7 +446,7 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            এক্সেল এক্সপোর্ট
+            এক্সপোর্ট
           </button>
           <button
             type="button"
@@ -389,13 +457,75 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66] whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            নতুন প্রশ্ন যোগ করুন
+            নতুন প্রশ্ন
           </button>
         </div>
       </div>
 
+      {/* Collapsible Category Overview Strip */}
+      {categories.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowCatStrip((v) => !v)}
+              className="inline-flex items-center gap-1.5 font-bold text-slate-800 hover:text-[#0F294A]"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[#0F294A]" />
+              ক্যাটাগরি অনুযায়ী প্রশ্নব্যাংক ({toBnDigits(categories.length)}টি)
+              <span className="text-slate-400 font-normal">
+                {showCatStrip ? '— সংকুচিত করুন' : '— দেখুন'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCatManagerOpen(true)}
+              className="text-[11px] font-semibold text-[#0F294A] hover:underline"
+            >
+              ক্যাটাগরি তৈরি / পরিচালনা করুন
+            </button>
+          </div>
+          {showCatStrip && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setFilterCat('all')}
+                className={`px-3 py-1.5 rounded-lg border text-xs transition-colors tabular-nums ${
+                  filterCat === 'all'
+                    ? 'bg-[#0F294A] text-white border-[#0F294A] font-semibold'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                সকল ({toBnDigits(questions.length)})
+              </button>
+              {categories.map((cat) => {
+                const st = categoryCounts.get(cat) || { total: 0, easy: 0, medium: 0, hard: 0 };
+                const active = filterCat === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setFilterCat(active ? 'all' : cat)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs transition-colors tabular-nums text-left ${
+                      active
+                        ? 'bg-[#0F294A] text-white border-[#0F294A] font-semibold'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{cat}</span>
+                    <span className={`ml-1.5 text-[11px] ${active ? 'text-slate-200' : 'text-slate-500'}`}>
+                      ({toBnDigits(st.total)} · স:{toBnDigits(st.easy)} ম:{toBnDigits(st.medium)} ক:{toBnDigits(st.hard)})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
         <div className="relative lg:col-span-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
@@ -431,13 +561,27 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
           ))}
         </select>
         <select
+          value={filterClassLevel}
+          onChange={(e) => setFilterClassLevel(e.target.value)}
+          className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white"
+        >
+          <option value="all">সকল শ্রেণি (ট্যাগ)</option>
+          {QUESTION_CLASS_LEVELS.map((lvl) => (
+            <option key={lvl} value={lvl}>
+              {lvl}
+            </option>
+          ))}
+        </select>
+        <select
           value={filterDiff}
           onChange={(e) => setFilterDiff(e.target.value)}
           className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white"
         >
-          <option value="all">সকল কাঠিন্য</option>
+          <option value="all">
+            {filterClassLevel === 'all' ? 'সকল কাঠিন্য' : `${QUESTION_CLASS_SHORT_LABELS[filterClassLevel as QuestionClassLevel] || ''} কাঠিন্য (সব)`}
+          </option>
           <option value="easy">সহজ</option>
-          <option value="medium">মাঝারি</option>
+          <option value="medium">মধ্যম</option>
           <option value="hard">কঠিন</option>
         </select>
         <select
@@ -463,6 +607,14 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
+                onClick={() => setAiModalOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF]"
+              >
+                <Sparkles className="w-4 h-4" />
+                এআই দিয়ে প্রশ্ন তৈরি করুন
+              </button>
+              <button
+                type="button"
                 onClick={() => setImportOpen(true)}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534]"
               >
@@ -475,7 +627,7 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
                 onClick={() => void handleAddStarterQuestions()}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#0F294A] bg-[#F2F6FA] border border-slate-300 rounded-lg hover:bg-[#E7EEF6]"
               >
-                <Sparkles className="w-4 h-4" />
+                <Plus className="w-4 h-4" />
                 {busy ? 'যুক্ত হচ্ছে...' : '৮টি স্টার্টার প্রশ্ন যুক্ত করুন'}
               </button>
             </div>
@@ -508,7 +660,29 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
                     </td>
                     <td className="py-2.5 px-3">
                       <p className="font-medium text-slate-900 line-clamp-2">{q.questionText}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">{q.category}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {q.category}
+                        {q.levelDifficultyTags &&
+                          Object.keys(q.levelDifficultyTags).length > 0 && (
+                            <>
+                              {' · '}
+                              {QUESTION_CLASS_LEVELS.filter((lvl) => q.levelDifficultyTags?.[lvl]).map(
+                                (lvl, lIdx) => {
+                                  const ld = q.levelDifficultyTags![lvl];
+                                  return (
+                                    <span key={lvl}>
+                                      {lIdx > 0 ? ' · ' : ''}
+                                      {QUESTION_CLASS_SHORT_LABELS[lvl]}:{' '}
+                                      <span className={`font-semibold ${difficultyColorClass(ld)}`}>
+                                        {DIFFICULTY_LABELS[ld]}
+                                      </span>
+                                    </span>
+                                  );
+                                }
+                              )}
+                            </>
+                          )}
+                      </p>
                     </td>
                     <td className="py-2.5 px-3 text-xs text-slate-700 whitespace-nowrap">
                       {QUESTION_TYPE_LABELS[q.type]}
@@ -526,8 +700,23 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                       {toBnDigits(q.timeLimitSec)}
                     </td>
-                    <td className="py-2.5 px-3 text-center text-xs text-slate-700">
-                      {DIFFICULTY_LABELS[q.difficulty]}
+                    <td className="py-2.5 px-3 text-center text-xs font-semibold whitespace-nowrap">
+                      {filterClassLevel !== 'all' && q.levelDifficultyTags?.[filterClassLevel] ? (
+                        <span
+                          className={difficultyColorClass(
+                            q.levelDifficultyTags[filterClassLevel]
+                          )}
+                        >
+                          {DIFFICULTY_LABELS[q.levelDifficultyTags[filterClassLevel]]}
+                          <span className="block text-[10px] text-slate-400 font-normal">
+                            ({QUESTION_CLASS_SHORT_LABELS[filterClassLevel as QuestionClassLevel]})
+                          </span>
+                        </span>
+                      ) : (
+                        <span className={difficultyColorClass(q.difficulty)}>
+                          {DIFFICULTY_LABELS[q.difficulty]}
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-center">
                       <button
@@ -606,6 +795,26 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
           existingQuestions={questions}
           onImported={onRefresh}
           onClose={() => setImportOpen(false)}
+        />
+      )}
+
+      {/* AI Question Generator Modal */}
+      {aiModalOpen && (
+        <AiQuestionGeneratorModal
+          existingQuestions={questions}
+          categories={savedCategories}
+          onSaved={onRefresh}
+          onClose={() => setAiModalOpen(false)}
+        />
+      )}
+
+      {/* Question Bank Category Manager Modal */}
+      {catManagerOpen && (
+        <CategoryManagerModal
+          savedCategories={savedCategories}
+          questions={questions}
+          onSaved={onRefresh}
+          onClose={() => setCatManagerOpen(false)}
         />
       )}
 
@@ -692,6 +901,35 @@ export function QuestionBankPanel({ questions, onRefresh }: QuestionBankPanelPro
                 <p className="text-base text-slate-900 leading-relaxed">{previewQ.typingText}</p>
               </div>
             )}
+
+            {previewQ.levelDifficultyTags &&
+              Object.keys(previewQ.levelDifficultyTags).length > 0 && (
+                <div className="pt-3 border-t border-slate-200">
+                  <p className="text-xs font-semibold text-slate-600 mb-2">
+                    শ্রেণি অনুযায়ী কাঠিন্য ট্যাগ:
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    {QUESTION_CLASS_LEVELS.map((lvl) => {
+                      const ld = previewQ.levelDifficultyTags?.[lvl];
+                      return (
+                        <div
+                          key={lvl}
+                          className="p-2 rounded-lg bg-slate-50 border border-slate-200"
+                        >
+                          <div className="text-[11px] text-slate-500">{lvl}</div>
+                          <div
+                            className={`font-bold mt-0.5 ${
+                              ld ? difficultyColorClass(ld) : 'text-slate-400 font-normal'
+                            }`}
+                          >
+                            {ld ? DIFFICULTY_LABELS[ld] : 'প্রযোজ্য নয়'}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
           </div>
         </div>
       )}
@@ -740,13 +978,51 @@ function QuestionEditorModal({
   const [marks, setMarks] = useState(initial?.marks ?? 1);
   const [timeLimitSec, setTimeLimitSec] = useState(initial?.timeLimitSec ?? 45);
   const [difficulty, setDifficulty] = useState<DifficultyLevel>(initial?.difficulty || 'medium');
-  const [category, setCategory] = useState(initial?.category || 'কম্পিউটার মৌলিক');
+  const [levelDifficultyTags, setLevelDifficultyTags] = useState<
+    Record<string, DifficultyLevel>
+  >(() => (initial?.levelDifficultyTags ? { ...initial.levelDifficultyTags } : {}));
+  const [category, setCategory] = useState(
+    initial?.category || existingCategories[0] || 'কম্পিউটার মৌলিক জ্ঞান'
+  );
   const [evaluationType, setEvaluationType] = useState<'auto' | 'manual'>(
     initial?.evaluationType || 'auto'
   );
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const handleSetLevelDiff = (lvl: QuestionClassLevel, val: DifficultyLevel | '') => {
+    setLevelDifficultyTags((prev) => {
+      const next = { ...prev };
+      if (!val) delete next[lvl];
+      else next[lvl] = val;
+      return next;
+    });
+  };
+
+  const applyLevelPreset = (preset: 'ssc_hard' | 'all_easy' | 'all_medium' | 'all_hard' | 'clear') => {
+    if (preset === 'clear') {
+      setLevelDifficultyTags({});
+      return;
+    }
+    if (preset === 'ssc_hard') {
+      setLevelDifficultyTags({
+        'SSC / সমমান': 'hard',
+        'HSC / সমমান': 'medium',
+        'Honours / স্নাতক': 'easy',
+        'Masters / স্নাতকোত্তর': 'easy',
+      });
+      return;
+    }
+    const d: DifficultyLevel =
+      preset === 'all_easy' ? 'easy' : preset === 'all_hard' ? 'hard' : 'medium';
+    setLevelDifficultyTags({
+      'SSC / সমমান': d,
+      'HSC / সমমান': d,
+      'Honours / স্নাতক': d,
+      'Masters / স্নাতকোত্তর': d,
+    });
+  };
 
   const handleTypeChange = (next: QuestionType) => {
     setType(next);
@@ -787,6 +1063,15 @@ function QuestionEditorModal({
 
     try {
       const batch = writeBatch(db);
+      const cleanLevelTags: Record<string, DifficultyLevel> = {};
+      for (const lvl of QUESTION_CLASS_LEVELS) {
+        const v = levelDifficultyTags[lvl];
+        if (v === 'easy' || v === 'medium' || v === 'hard') {
+          cleanLevelTags[lvl] = v;
+        }
+      }
+      const cleanTargetLevels = Object.keys(cleanLevelTags);
+
       const qPayload = {
         questionText: questionText.trim().slice(0, 2000),
         type,
@@ -799,6 +1084,8 @@ function QuestionEditorModal({
         difficulty,
         category: (category.trim() || 'সাধারণ আইসিটি').slice(0, 120),
         language: type === 'english_typing' ? 'en' : 'bn',
+        targetLevels: cleanTargetLevels,
+        levelDifficultyTags: cleanLevelTags,
         typingText:
           type === 'english_typing' || type === 'bangla_typing'
             ? typingText.trim().slice(0, 3000)
@@ -1099,7 +1386,7 @@ function QuestionEditorModal({
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 bg-white"
               >
                 <option value="easy">সহজ</option>
-                <option value="medium">মাঝারি</option>
+                <option value="medium">মধ্যম</option>
                 <option value="hard">কঠিন</option>
               </select>
             </div>
@@ -1113,6 +1400,78 @@ function QuestionEditorModal({
                 />
                 সক্রিয় প্রশ্ন
               </label>
+            </div>
+          </div>
+
+          {/* Class-level difficulty tags matrix */}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-800">
+                  শ্রেণি অনুযায়ী কাঠিন্য ট্যাগ (কোন শ্রেণির জন্য সহজ / মধ্যম / কঠিন)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  একই প্রশ্ন SSC শিক্ষার্থীদের জন্য কঠিন এবং Honours শিক্ষার্থীদের জন্য সহজ হতে পারে।
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => applyLevelPreset('ssc_hard')}
+                  className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                >
+                  SSC কঠিন → Masters সহজ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLevelPreset('all_easy')}
+                  className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                >
+                  সব সহজ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLevelPreset('all_medium')}
+                  className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                >
+                  সব মধ্যম
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLevelPreset('all_hard')}
+                  className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                >
+                  সব কঠিন
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLevelPreset('clear')}
+                  className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-500 hover:bg-slate-100"
+                >
+                  মুছুন
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {QUESTION_CLASS_LEVELS.map((lvl) => (
+                <div key={lvl}>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {lvl}
+                  </label>
+                  <select
+                    value={levelDifficultyTags[lvl] || ''}
+                    onChange={(e) =>
+                      handleSetLevelDiff(lvl, e.target.value as DifficultyLevel | '')
+                    }
+                    className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                  >
+                    <option value="">প্রযোজ্য নয়</option>
+                    <option value="easy">সহজ</option>
+                    <option value="medium">মধ্যম</option>
+                    <option value="hard">কঠিন</option>
+                  </select>
+                </div>
+              ))}
             </div>
           </div>
         </div>
@@ -1138,3 +1497,385 @@ function QuestionEditorModal({
     </div>
   );
 }
+
+function CategoryManagerModal({
+  savedCategories,
+  questions,
+  onSaved,
+  onClose,
+}: {
+  savedCategories: QuestionCategory[];
+  questions: QuestionWithKey[];
+  onSaved: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const { user, notify } = useApp();
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [editingCat, setEditingCat] = useState<QuestionCategory | null>(null);
+  const [renameQuestionsToo, setRenameQuestionsToo] = useState(true);
+  const [deleteCatTarget, setDeleteCatTarget] = useState<QuestionCategory | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const countByName = useMemo(() => {
+    const map = new Map<string, number>();
+    questions.forEach((q) => {
+      const k = q.category?.trim() || '';
+      if (k) map.set(k, (map.get(k) || 0) + 1);
+    });
+    return map;
+  }, [questions]);
+
+  const savedNameSet = useMemo(
+    () => new Set(savedCategories.map((c) => c.name.trim().toLowerCase())),
+    [savedCategories]
+  );
+
+  // Unregistered categories already used on existing questions
+  const orphanCategoryNames = useMemo(() => {
+    const s = new Set<string>();
+    questions.forEach((q) => {
+      const k = q.category?.trim();
+      if (k && !savedNameSet.has(k.toLowerCase())) s.add(k);
+    });
+    return Array.from(s).sort((a, b) => a.localeCompare(b, 'bn'));
+  }, [questions, savedNameSet]);
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const trimmedName = name.trim().slice(0, 120);
+    const trimmedDesc = description.trim().slice(0, 300);
+    if (!trimmedName) {
+      notify('ক্যাটাগরির নাম লিখুন।', 'warning');
+      return;
+    }
+
+    const duplicate = savedCategories.find(
+      (c) =>
+        c.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
+        c.id !== editingCat?.id
+    );
+    if (duplicate) {
+      notify('এই নামে ইতিমধ্যে একটি ক্যাটাগরি রয়েছে।', 'warning');
+      return;
+    }
+
+    setBusy(true);
+    const actor = user.email || user.uid;
+    try {
+      if (editingCat) {
+        const oldName = editingCat.name.trim();
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'questionCategories', editingCat.id), {
+          id: editingCat.id,
+          name: trimmedName,
+          description: trimmedDesc,
+          createdAt: editingCat.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: editingCat.createdBy || actor,
+        });
+        if (renameQuestionsToo && oldName !== trimmedName) {
+          const affected = questions.filter((q) => q.category?.trim() === oldName);
+          affected.slice(0, 450).forEach((q) => {
+            batch.update(doc(db, 'questions', q.id), {
+              category: trimmedName,
+              updatedAt: serverTimestamp(),
+            });
+          });
+        }
+        await batch.commit();
+        notify('ক্যাটাগরি হালনাগাদ হয়েছে।', 'success');
+      } else {
+        const id = generateDocId('QCAT');
+        await setDoc(doc(db, 'questionCategories', id), {
+          id,
+          name: trimmedName,
+          description: trimmedDesc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: actor,
+        });
+        notify('নতুন ক্যাটাগরি যুক্ত হয়েছে।', 'success');
+      }
+      setName('');
+      setDescription('');
+      setEditingCat(null);
+      await onSaved();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'questionCategories');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddStarterCategories = async () => {
+    if (!user) return;
+    const toAdd = STARTER_QUESTION_CATEGORIES.filter(
+      (s) => !savedNameSet.has(s.name.trim().toLowerCase())
+    );
+    if (toAdd.length === 0) {
+      notify('সকল প্রাথমিক ক্যাটাগরি ইতিমধ্যে যুক্ত আছে।', 'info');
+      return;
+    }
+    setBusy(true);
+    try {
+      const actor = user.email || user.uid;
+      const batch = writeBatch(db);
+      for (const s of toAdd) {
+        const id = generateDocId('QCAT');
+        batch.set(doc(db, 'questionCategories', id), {
+          id,
+          name: s.name.slice(0, 120),
+          description: s.description.slice(0, 300),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: actor,
+        });
+      }
+      await batch.commit();
+      notify(`${toBnDigits(toAdd.length)}টি স্টার্টার ক্যাটাগরি যুক্ত হয়েছে।`, 'success');
+      await onSaved();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'questionCategories');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdoptOrphan = async (catName: string) => {
+    if (!user) return;
+    setBusy(true);
+    try {
+      const id = generateDocId('QCAT');
+      await setDoc(doc(db, 'questionCategories', id), {
+        id,
+        name: catName.slice(0, 120),
+        description: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        createdBy: user.email || user.uid,
+      });
+      notify(`"${catName}" সংরক্ষিত ক্যাটাগরিতে যুক্ত হয়েছে।`, 'success');
+      await onSaved();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'questionCategories');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteCat = async () => {
+    if (!deleteCatTarget) return;
+    setBusy(true);
+    try {
+      await deleteDoc(doc(db, 'questionCategories', deleteCatTarget.id));
+      notify('ক্যাটাগরিটি তালিকা থেকে মুছে ফেলা হয়েছে (প্রশ্নগুলো অক্ষুণ্ণ থাকবে)।', 'info');
+      setDeleteCatTarget(null);
+      await onSaved();
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `questionCategories/${deleteCatTarget.id}`
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[85] bg-slate-950/60 overflow-y-auto p-4 flex items-center justify-center"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+        <div className="px-6 py-4 bg-[#0F294A] text-white flex items-center justify-between shrink-0">
+          <div>
+            <h2 className="text-base font-bold">প্রশ্নব্যাংক ক্যাটাগরি ব্যবস্থাপনা</h2>
+            <p className="text-xs text-slate-200">
+              বিষয়ভিত্তিক ক্যাটাগরি তৈরি, নাম পরিবর্তন ও পরিচালনা করুন
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="text-white/80 hover:text-white">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5 overflow-y-auto flex-1 text-sm">
+          {/* Add / Edit Form */}
+          <form
+            onSubmit={handleSaveCategory}
+            className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-slate-900">
+                {editingCat ? 'ক্যাটাগরি সম্পাদনা' : 'নতুন ক্যাটাগরি তৈরি করুন'}
+              </h3>
+              {editingCat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCat(null);
+                    setName('');
+                    setDescription('');
+                  }}
+                  className="text-[11px] text-slate-500 hover:underline"
+                >
+                  নতুন যোগে ফিরুন
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                type="text"
+                required
+                maxLength={120}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="ক্যাটাগরির নাম (যেমন: MS Excel ও ডেটা এন্ট্রি) *"
+                className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              />
+              <input
+                type="text"
+                maxLength={300}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="সংক্ষিপ্ত বিবরণ (ঐচ্ছিক)"
+                className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              />
+            </div>
+            {editingCat && (
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={renameQuestionsToo}
+                  onChange={(e) => setRenameQuestionsToo(e.target.checked)}
+                  className="rounded border-slate-300 text-[#0F294A]"
+                />
+                এই ক্যাটাগরির সকল বিদ্যমান প্রশ্নের ক্যাটাগরি নামও একসাথে পরিবর্তন করুন
+              </label>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleAddStarterCategories()}
+                className="text-xs font-semibold text-[#0F294A] hover:underline disabled:opacity-50"
+              >
+                + স্টার্টার আইসিটি ক্যাটাগরি (৮টি) যুক্ত করুন
+              </button>
+              <button
+                type="submit"
+                disabled={busy || !name.trim()}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66] disabled:opacity-50"
+              >
+                {busy ? 'সংরক্ষণ হচ্ছে...' : editingCat ? 'হালনাগাদ করুন' : 'যুক্ত করুন'}
+              </button>
+            </div>
+          </form>
+
+          {/* Saved Categories List */}
+          <div>
+            <h3 className="text-xs font-bold text-slate-700 mb-2">
+              সংরক্ষিত ক্যাটাগরি ({toBnDigits(savedCategories.length)}টি)
+            </h3>
+            {savedCategories.length === 0 ? (
+              <p className="text-xs text-slate-500 p-4 border border-slate-200 rounded-lg text-center">
+                এখনো কোনো ক্যাটাগরি ডাটাবেজে সংরক্ষিত হয়নি। উপরে নতুন ক্যাটাগরি লিখুন অথবা স্টার্টার ক্যাটাগরি যুক্ত করুন।
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                {savedCategories.map((c) => (
+                  <li
+                    key={c.id}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 truncate">
+                        {c.name}{' '}
+                        <span className="font-normal text-slate-500 tabular-nums">
+                          · {toBnDigits(countByName.get(c.name.trim()) || 0)}টি প্রশ্ন
+                        </span>
+                      </div>
+                      {c.description && (
+                        <div className="text-[11px] text-slate-500 truncate">{c.description}</div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingCat(c);
+                          setName(c.name);
+                          setDescription(c.description || '');
+                        }}
+                        className="p-1.5 text-slate-500 hover:text-[#0F294A]"
+                        title="সম্পাদনা"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteCatTarget(c)}
+                        className="p-1.5 text-slate-500 hover:text-[#B91C1C]"
+                        title="মুছে ফেলুন"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Existing question categories not yet saved as managed docs */}
+          {orphanCategoryNames.length > 0 && (
+            <div>
+              <h3 className="text-xs font-bold text-slate-700 mb-2">
+                বিদ্যমান প্রশ্নে ব্যবহৃত (তালিকায় অসংরক্ষিত) ক্যাটাগরি
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {orphanCategoryNames.map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAdoptOrphan(o)}
+                    className="px-2.5 py-1 text-xs rounded-lg border border-dashed border-slate-300 text-slate-700 hover:border-[#0F294A] hover:text-[#0F294A]"
+                  >
+                    + {o} ({toBnDigits(countByName.get(o) || 0)})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
+          >
+            বন্ধ করুন
+          </button>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteCatTarget)}
+        title="ক্যাটাগরি মুছে ফেলুন"
+        description={`"${deleteCatTarget?.name}" ক্যাটাগরিটি মুছে ফেলতে চান? এর অধীনে থাকা প্রশ্নগুলো মুছে যাবে না, শুধু ক্যাটাগরি তালিকা থেকে সরবে।`}
+        confirmLabel="মুছে ফেলুন"
+        variant="danger"
+        busy={busy}
+        onConfirm={handleDeleteCat}
+        onCancel={() => setDeleteCatTarget(null)}
+      />
+    </div>
+  );
+}
+

@@ -137,6 +137,8 @@ export interface Applicant {
   specialSkills?: string;
   customFields?: Record<string, string>;
   screeningScore?: number;
+  formId?: string;
+  formTitle?: string;
   declarationAccepted: boolean;
   status: ApplicantStatus;
   adminNote?: string;
@@ -144,6 +146,42 @@ export interface Applicant {
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
+
+export interface QuestionCategory {
+  id: string;
+  name: string;
+  description: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+  createdBy: string;
+}
+
+export const QUESTION_CLASS_LEVELS = [
+  'SSC / সমমান',
+  'HSC / সমমান',
+  'Honours / স্নাতক',
+  'Masters / স্নাতকোত্তর',
+] as const;
+
+export type QuestionClassLevel = (typeof QUESTION_CLASS_LEVELS)[number];
+
+export const QUESTION_CLASS_SHORT_LABELS: Record<QuestionClassLevel, string> = {
+  'SSC / সমমান': 'SSC',
+  'HSC / সমমান': 'HSC',
+  'Honours / স্নাতক': 'Honours',
+  'Masters / স্নাতকোত্তর': 'Masters',
+};
+
+export const STARTER_QUESTION_CATEGORIES: { name: string; description: string }[] = [
+  { name: 'কম্পিউটার মৌলিক জ্ঞান', description: 'হার্ডওয়্যার, সফটওয়্যার, অপারেটিং সিস্টেম ও শর্টকাট' },
+  { name: 'MS Word ও ডকুমেন্টেশন', description: 'ওয়ার্ড প্রসেসিং, ফরম্যাটিং, টেবিল ও প্রিন্ট সেটআপ' },
+  { name: 'MS Excel ও ডেটা এন্ট্রি', description: 'ফর্মুলা, ফাংশন, শিট ম্যানেজমেন্ট ও ডেটা বিশ্লেষণ' },
+  { name: 'ইন্টারনেট ও সাইবার নিরাপত্তা', description: 'ব্রাউজিং, ই-মেইল, ক্লাউড ড্রাইভ ও অনলাইন নিরাপত্তা' },
+  { name: 'ফ্রিল্যান্সিং ও মার্কেটপ্লেস', description: 'Fiverr, Upwork, ক্লায়েন্ট যোগাযোগ ও পেমেন্ট' },
+  { name: 'ডিজিটাল মার্কেটিং ও গ্রাফিক্স', description: 'SEO, সোশ্যাল মিডিয়া, Canva ও ডিজাইন বেসিক' },
+  { name: 'ইংরেজি ও যোগাযোগ দক্ষতা', description: 'বেসিক গ্রামার, বায়ার মেসেজ ও প্রপোজাল রাইটিং' },
+  { name: 'টাইপিং দক্ষতা', description: 'বাংলা ও ইংরেজি দ্রুত ও নির্ভুল টাইপিং অনুশীলন' },
+];
 
 export interface Question {
   id: string;
@@ -158,6 +196,8 @@ export interface Question {
   difficulty: DifficultyLevel;
   category: string;
   language: 'bn' | 'en';
+  targetLevels?: string[];
+  levelDifficultyTags?: Record<string, DifficultyLevel>;
   typingText?: string;
   accuracyRequirement?: number;
   evaluationType: 'auto' | 'manual';
@@ -165,6 +205,31 @@ export interface Question {
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
   createdBy: string;
+}
+
+export interface AiGeneratedQuestionDraft {
+  tempId: string;
+  selected: boolean;
+  questionText: string;
+  type: QuestionType;
+  optionA: string;
+  optionB: string;
+  optionC: string;
+  optionD: string;
+  correctAnswer: string;
+  expectedAnswer: string;
+  typingText: string;
+  accuracyRequirement: number;
+  marks: number;
+  timeLimitSec: number;
+  difficulty: DifficultyLevel;
+  category: string;
+  language: 'bn' | 'en';
+  targetLevels: string[];
+  levelDifficultyTags: Record<string, DifficultyLevel>;
+  rationale?: string;
+  duplicateStatus?: 'none' | 'similar' | 'exact';
+  similarToText?: string;
 }
 
 export interface QuestionKey {
@@ -429,7 +494,7 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
 
 export const DIFFICULTY_LABELS: Record<DifficultyLevel, string> = {
   easy: 'সহজ',
-  medium: 'মাঝারি',
+  medium: 'মধ্যম',
   hard: 'কঠিন',
 };
 
@@ -624,3 +689,16 @@ export interface CalculatedApplicantScore {
   breakdown: ScoreBreakdownItem[];
 }
 
+export interface RegistrationFormRecord {
+  id: string;
+  title: string;
+  description: string;
+  isActive: boolean;
+  isDefault: boolean;
+  acceptingResponses: boolean;
+  version: number;
+  config: RegistrationFormConfig;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+  updatedBy: string;
+}

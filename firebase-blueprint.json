@@ -119,6 +119,8 @@
         "specialSkills": { "type": "string", "maxLength": 1000 },
         "customFields": { "type": "object" },
         "screeningScore": { "type": "number" },
+        "formId": { "type": "string", "maxLength": 80 },
+        "formTitle": { "type": "string", "maxLength": 200 },
         "declarationAccepted": { "type": "boolean" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "shortlisted", "selected"] },
         "adminNote": { "type": "string", "maxLength": 500 },
@@ -186,6 +188,8 @@
         "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
         "category": { "type": "string", "maxLength": 120 },
         "language": { "type": "string", "enum": ["bn", "en"] },
+        "targetLevels": { "type": "array" },
+        "levelDifficultyTags": { "type": "object" },
         "typingText": { "type": "string", "maxLength": 3000 },
         "accuracyRequirement": { "type": "number" },
         "evaluationType": { "type": "string", "enum": ["auto", "manual"] },
@@ -542,6 +546,52 @@
         "updatedBy": { "type": "string", "maxLength": 160 }
       },
       "required": ["version", "configJson", "updatedAt", "updatedBy"]
+    },
+    "QuestionCategory": {
+      "title": "QuestionCategory",
+      "description": "Admin-managed question bank category for grouping and filtering questions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "name", "description", "createdAt", "updatedAt", "createdBy"]
+    },
+    "RegistrationForm": {
+      "title": "RegistrationForm",
+      "description": "Publicly renderable Google-Forms-style registration form definition.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "acceptingResponses": { "type": "boolean" },
+        "version": { "type": "number" },
+        "configJson": { "type": "string", "maxLength": 120000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "title", "description", "isActive", "isDefault", "acceptingResponses", "version", "configJson", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "RegistrationFormScoring": {
+      "title": "RegistrationFormScoring",
+      "description": "Strictly admin-only isolated screening scoring rubric per registration form.",
+      "type": "object",
+      "properties": {
+        "formId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "number" },
+        "configJson": { "type": "string", "maxLength": 120000 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["formId", "version", "configJson", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -551,7 +601,19 @@
     },
     "/formConfigs/{configId}": {
       "schema": { "$ref": "#/entities/FormConfig" },
-      "description": "Dynamic registration form config (registration = public UI schema; registrationScoring = admin-only scoring weights)."
+      "description": "Legacy/default dynamic registration form config (registration = public UI schema; registrationScoring = admin-only scoring weights)."
+    },
+    "/registrationForms/{formId}": {
+      "schema": { "$ref": "#/entities/RegistrationForm" },
+      "description": "Google-Forms-style multiple registration forms managed by administrators."
+    },
+    "/registrationFormScoring/{formId}": {
+      "schema": { "$ref": "#/entities/RegistrationFormScoring" },
+      "description": "Admin-only isolated scoring rubric per registration form."
+    },
+    "/questionCategories/{categoryId}": {
+      "schema": { "$ref": "#/entities/QuestionCategory" },
+      "description": "Admin-managed categories for the Question Bank."
     },
     "/adminUsers/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },

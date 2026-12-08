@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import {
   auth,
   db,
@@ -13,6 +13,7 @@ import {
   DEFAULT_SYSTEM_SETTINGS,
   type AdminUser,
   type RegistrationFormConfig,
+  type RegistrationFormRecord,
   type RegistrationScoringConfig,
   type SystemSettings,
 } from '../types';
@@ -41,6 +42,9 @@ interface AppContextValue {
   refreshFormConfig: () => Promise<void>;
   scoringConfig: RegistrationScoringConfig;
   refreshScoringConfig: () => Promise<void>;
+  registrationForms: RegistrationFormRecord[];
+  formScoringsById: Record<string, RegistrationScoringConfig>;
+  refreshRegistrationForms: () => Promise<void>;
   loginWithGoogle: () => Promise<User | null>;
   logout: () => Promise<void>;
   notify: (message: string, type?: ToastItem['type']) => void;
@@ -63,6 +67,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [scoringConfig, setScoringConfig] = useState<RegistrationScoringConfig>(
     DEFAULT_SCORING_CONFIG
   );
+  const [registrationForms, setRegistrationForms] = useState<RegistrationFormRecord[]>([]);
+  const [formScoringsById, setFormScoringsById] = useState<
+    Record<string, RegistrationScoringConfig>
+  >({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
@@ -132,18 +140,108 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshRegistrationForms = useCallback(async () => {
+    try {
+      const formsQuery = isAdmin
+        ? query(collection(db, 'registrationForms'), limit(50))
+        : query(
+            collection(db, 'registrationForms'),
+            where('isActive', '==', true),
+            limit(50)
+          );
+      const snap = await getDocs(formsQuery);
+      const list: RegistrationFormRecord[] = snap.docs
+        .map((d) => {
+          const raw = d.data() as {
+            id?: string;
+            title?: string;
+            description?: string;
+            isActive?: boolean;
+            isDefault?: boolean;
+            acceptingResponses?: boolean;
+            version?: number;
+            configJson?: string;
+            createdAt?: RegistrationFormRecord['createdAt'];
+            updatedAt?: RegistrationFormRecord['updatedAt'];
+            updatedBy?: string;
+          };
+          let parsedCfg = DEFAULT_REGISTRATION_FORM_CONFIG;
+          try {
+            if (typeof raw.configJson === 'string') {
+              parsedCfg = mergeFormConfig(JSON.parse(raw.configJson));
+            }
+          } catch {
+            parsedCfg = DEFAULT_REGISTRATION_FORM_CONFIG;
+          }
+          return {
+            id: d.id,
+            title: raw.title || parsedCfg.design.formTitle || 'নিবন্ধন ফরম',
+            description: raw.description || '',
+            isActive: raw.isActive !== false,
+            isDefault: Boolean(raw.isDefault),
+            acceptingResponses: raw.acceptingResponses !== false,
+            version: raw.version || 1,
+            config: parsedCfg,
+            createdAt: raw.createdAt,
+            updatedAt: raw.updatedAt,
+            updatedBy: raw.updatedBy || '',
+          };
+        })
+        .sort((a, b) => {
+          if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+          const ta = a.updatedAt?.toMillis?.() ?? a.createdAt?.toMillis?.() ?? 0;
+          const tb = b.updatedAt?.toMillis?.() ?? b.createdAt?.toMillis?.() ?? 0;
+          return tb - ta;
+        });
+
+      setRegistrationForms(list);
+      const defaultRec = list.find((f) => f.isDefault) || list[0];
+      if (defaultRec) {
+        setFormConfig(defaultRec.config);
+      }
+
+      if (isAdmin) {
+        const scoreSnap = await getDocs(
+          query(collection(db, 'registrationFormScoring'), limit(50))
+        );
+        const map: Record<string, RegistrationScoringConfig> = {};
+        scoreSnap.docs.forEach((d) => {
+          const raw = d.data() as { configJson?: string };
+          try {
+            if (typeof raw.configJson === 'string') {
+              map[d.id] = mergeScoringConfig(JSON.parse(raw.configJson));
+            }
+          } catch {
+            // Skip malformed scoring config safely
+          }
+        });
+        setFormScoringsById(map);
+        if (defaultRec && map[defaultRec.id]) {
+          setScoringConfig(map[defaultRec.id]);
+        }
+      } else {
+        setFormScoringsById({});
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) setQuotaExceeded(true);
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     void refreshSettings();
     void refreshFormConfig();
   }, [refreshSettings, refreshFormConfig]);
 
   useEffect(() => {
-    if (authReady && isAdmin) {
+    if (!authReady) return;
+    void refreshRegistrationForms();
+    if (isAdmin) {
       void refreshScoringConfig();
-    } else if (authReady && !isAdmin) {
+    } else {
       setScoringConfig(DEFAULT_SCORING_CONFIG);
+      setFormScoringsById({});
     }
-  }, [authReady, isAdmin, refreshScoringConfig]);
+  }, [authReady, isAdmin, refreshScoringConfig, refreshRegistrationForms]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
@@ -221,6 +319,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         refreshFormConfig,
         scoringConfig,
         refreshScoringConfig,
+        registrationForms,
+        formScoringsById,
+        refreshRegistrationForms,
         loginWithGoogle,
         logout,
         notify,

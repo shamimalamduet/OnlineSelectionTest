@@ -10,6 +10,8 @@ import {
   APPLICANT_STATUS_LABELS,
   COMMITMENT_QUESTIONS,
   DIFFICULTY_LABELS,
+  QUESTION_CLASS_LEVELS,
+  QUESTION_CLASS_SHORT_LABELS,
   QUESTION_TYPE_LABELS,
   SELECTION_STATUS_LABELS,
   SKILL_QUESTIONS,
@@ -328,6 +330,7 @@ export async function exportQuestionsToExcel(questions: QuestionWithKey[]) {
     { header: 'নম্বর', key: 'marks', width: 10 },
     { header: 'সময় (সে.)', key: 'time', width: 12 },
     { header: 'কাঠিন্য', key: 'diff', width: 12 },
+    { header: 'শ্রেণি অনুযায়ী কাঠিন্য', key: 'levelDiff', width: 34 },
     { header: 'ক্যাটাগরি', key: 'cat', width: 20 },
     { header: 'টাইপিং টেক্সট', key: 'typing', width: 35 },
     { header: 'অবস্থা', key: 'status', width: 12 },
@@ -335,6 +338,16 @@ export async function exportQuestionsToExcel(questions: QuestionWithKey[]) {
   styleHeaderRow(ws.getRow(1));
 
   questions.forEach((item, i) => {
+    const levelDiffStr = item.levelDifficultyTags
+      ? QUESTION_CLASS_LEVELS.filter((l) => item.levelDifficultyTags?.[l])
+          .map(
+            (l) =>
+              `${QUESTION_CLASS_SHORT_LABELS[l]}: ${
+                DIFFICULTY_LABELS[item.levelDifficultyTags![l]] || item.levelDifficultyTags![l]
+              }`
+          )
+          .join(' | ')
+      : '';
     ws.addRow({
       sn: i + 1,
       q: item.questionText,
@@ -348,6 +361,7 @@ export async function exportQuestionsToExcel(questions: QuestionWithKey[]) {
       marks: item.marks,
       time: item.timeLimitSec,
       diff: DIFFICULTY_LABELS[item.difficulty] || item.difficulty,
+      levelDiff: levelDiffStr,
       cat: item.category,
       typing: item.typingText || '',
       status: item.enabled ? 'সক্রিয়' : 'নিষ্ক্রিয়',

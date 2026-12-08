@@ -48,6 +48,7 @@ import {
   type Exam,
   type ExamAttempt,
   type Question,
+  type QuestionCategory,
   type QuestionKey,
   type QuestionWithKey,
   type ResultDoc,
@@ -92,12 +93,12 @@ const TAB_META: Record<AdminTab, { label: string; subtitle: string; icon: React.
   },
   form_builder: {
     label: 'ফরম ডিজাইন ও স্কোরিং',
-    subtitle: 'নিবন্ধন ফরমের ডিজাইন, দৃশ্যমান ফিল্ড, বাধ্যতামূলক নিয়ম ও ফিল্ডভিত্তিক স্কোর',
+    subtitle: 'একাধিক নিবন্ধন ফরম তৈরি (Google Forms স্টাইল), ফিল্ড দৃশ্যমানতা ও স্কোরিং',
     icon: LayoutTemplate,
   },
   questions: {
     label: 'প্রশ্নব্যাংক',
-    subtitle: 'প্রশ্ন তৈরি, কলাম ম্যাপিংসহ এক্সেল আপলোড ও উত্তর কী সংরক্ষণ',
+    subtitle: 'এআই প্রশ্ন তৈরি, ক্যাটাগরি, শ্রেণিভিত্তিক কাঠিন্য ট্যাগ ও এক্সেল আপলোড',
     icon: BookOpen,
   },
   exams: {
@@ -169,6 +170,7 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
 
   const [applicants, setApplicants] = useState<Applicant[]>([]);
   const [questions, setQuestions] = useState<QuestionWithKey[]>([]);
+  const [questionCategories, setQuestionCategories] = useState<QuestionCategory[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [results, setResults] = useState<ResultDoc[]>([]);
@@ -184,10 +186,11 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
     if (!authReady || !user || !isAdmin) return;
     setLoading(true);
     try {
-      const [appSnap, qSnap, keySnap, examSnap, attSnap, resSnap] = await Promise.all([
+      const [appSnap, qSnap, keySnap, catSnap, examSnap, attSnap, resSnap] = await Promise.all([
         getDocs(query(collection(db, 'applicants'), limit(500))),
         getDocs(query(collection(db, 'questions'), limit(300))),
         getDocs(query(collection(db, 'questionKeys'), limit(300))),
+        getDocs(query(collection(db, 'questionCategories'), limit(100))),
         getDocs(query(collection(db, 'exams'), limit(100))),
         getDocs(query(collection(db, 'examAttempts'), limit(500))),
         getDocs(query(collection(db, 'results'), limit(500))),
@@ -250,8 +253,15 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
       }));
       resList.sort((a, b) => b.obtainedMarks - a.obtainedMarks || a.durationSec - b.durationSec);
 
+      const catList: QuestionCategory[] = catSnap.docs.map((d) => ({
+        ...(d.data() as QuestionCategory),
+        id: d.id,
+      }));
+      catList.sort((a, b) => a.name.localeCompare(b.name, 'bn'));
+
       setApplicants(appList);
       setQuestions(qList);
+      setQuestionCategories(catList);
       setExams(examList);
       setAttempts(attList);
       setResults(resList);
@@ -989,10 +999,16 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
               />
             )}
 
-            {activeTab === 'form_builder' && <RegistrationFormBuilderPanel />}
+            {activeTab === 'form_builder' && (
+              <RegistrationFormBuilderPanel applicants={applicants} />
+            )}
 
             {activeTab === 'questions' && (
-              <QuestionBankPanel questions={questions} onRefresh={loadAllData} />
+              <QuestionBankPanel
+                questions={questions}
+                savedCategories={questionCategories}
+                onRefresh={loadAllData}
+              />
             )}
 
             {activeTab === 'exams' && (

@@ -45,6 +45,9 @@ interface StudentRegistrationFormProps {
   onSuccess: (applicant: Applicant, photoDataUrl: string | null) => void;
   onCancel?: () => void;
   previewConfig?: RegistrationFormConfig;
+  customConfig?: RegistrationFormConfig;
+  formId?: string;
+  formTitle?: string;
 }
 
 const DEFAULT_SKILLS: ApplicantSkillsMap = {
@@ -73,12 +76,15 @@ export function StudentRegistrationForm({
   onSuccess,
   onCancel,
   previewConfig,
+  customConfig,
+  formId,
+  formTitle,
 }: StudentRegistrationFormProps) {
   const { user, settings, formConfig: liveFormConfig, notify, loginWithGoogle, setQuotaExceeded } =
     useApp();
 
   const isPreview = Boolean(previewConfig);
-  const cfg = previewConfig || liveFormConfig;
+  const cfg = previewConfig || customConfig || liveFormConfig;
   const design = cfg.design;
   const theme = FORM_THEME_PRESETS[design.themePreset] || FORM_THEME_PRESETS.navy;
 
@@ -520,6 +526,8 @@ export function StudentRegistrationForm({
       aboutSelf: isVis('aboutSelf') ? aboutSelf.trim().slice(0, 1500) : '',
       specialSkills: isVis('specialSkills') ? specialSkills.trim().slice(0, 1000) : '',
       customFields: sanitizedCustom,
+      formId: (formId || 'default').slice(0, 80),
+      formTitle: (formTitle || design.formTitle || 'মূল নিবন্ধন ফরম').slice(0, 200),
       declarationAccepted: true,
       status: 'pending' as const,
       adminNote: '',
