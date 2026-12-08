@@ -48,6 +48,8 @@ export interface AdminAuthStatus {
   configured: boolean;
   mode: 'env' | 'claimed' | 'unconfigured';
   adminEmail: string;
+  backendUnreachable?: boolean;
+  serverlessEnvRequired?: boolean;
 }
 
 export type FirebaseEmailSyncStatus =
@@ -161,20 +163,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshAdminAuthStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/auth/status', { cache: 'no-store' });
-      if (!res.ok) throw new Error('status fetch failed');
-      const data = (await res.json()) as {
+      const raw = await res.text();
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = JSON.parse(raw) as {
         configured?: boolean;
         mode?: 'env' | 'claimed' | 'unconfigured';
         adminEmail?: string;
+        serverlessEnvRequired?: boolean;
       };
       setAdminAuthStatus({
         loaded: true,
         configured: Boolean(data.configured),
         mode: data.mode || 'unconfigured',
         adminEmail: data.adminEmail || BOOTSTRAPPED_ADMIN_EMAIL,
+        backendUnreachable: false,
+        serverlessEnvRequired: Boolean(data.serverlessEnvRequired),
       });
     } catch {
-      setAdminAuthStatus((prev) => ({ ...prev, loaded: true }));
+      setAdminAuthStatus((prev) => ({
+        ...prev,
+        loaded: true,
+        backendUnreachable: true,
+      }));
     }
   }, []);
 
@@ -218,7 +228,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: email.trim(), password }),
         });
-        const data = (await res.json()) as {
+        const raw = await res.text();
+        type AdminSetupResponse = {
           token?: string;
           email?: string;
           role?: AdminUser['role'];
@@ -226,6 +237,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           expiresAt?: number;
           error?: string;
         };
+        let data: AdminSetupResponse | null = null;
+        if (raw.trim()) {
+          try {
+            data = JSON.parse(raw) as AdminSetupResponse;
+          } catch {
+            data = null;
+          }
+        }
+        if (!data) {
+          return {
+            ok: false,
+            error:
+              res.status === 404
+                ? 'ব্যাকএন্ড API সার্ভার চালু নেই (HTTP 404)। সর্বশেষ কোডসহ পুনরায় ডিপ্লয় করুন।'
+                : `সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি (HTTP ${res.status})। আবার চেষ্টা করুন।`,
+          };
+        }
         if (!res.ok || !data.token || !data.email) {
           return { ok: false, error: data.error || 'অ্যাডমিন পাসওয়ার্ড সেট করা যায়নি।' };
         }
@@ -241,6 +269,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           configured: true,
           mode: data.mode || 'claimed',
           adminEmail: data.email,
+          backendUnreachable: false,
+          serverlessEnvRequired: false,
         });
         notify('অ্যাডমিন পাসওয়ার্ড সফলভাবে সেট ও লগইন সম্পন্ন হয়েছে।', 'success');
         void trySyncFirebaseEmailSession(data.email, password);
@@ -263,7 +293,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: email.trim(), password }),
         });
-        const data = (await res.json()) as {
+        const raw = await res.text();
+        type AdminLoginResponse = {
           token?: string;
           email?: string;
           role?: AdminUser['role'];
@@ -272,6 +303,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           code?: string;
           error?: string;
         };
+        let data: AdminLoginResponse | null = null;
+        if (raw.trim()) {
+          try {
+            data = JSON.parse(raw) as AdminLoginResponse;
+          } catch {
+            data = null;
+          }
+        }
+        if (!data) {
+          return {
+            ok: false,
+            error:
+              res.status === 404
+                ? 'ব্যাকএন্ড API সার্ভার চালু নেই (HTTP 404)। সর্বশেষ কোডসহ পুনরায় ডিপ্লয় করুন।'
+                : `সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি (HTTP ${res.status})। আবার চেষ্টা করুন।`,
+          };
+        }
         if (res.status === 409 && data.code === 'SETUP_REQUIRED') {
           void refreshAdminAuthStatus();
           return {

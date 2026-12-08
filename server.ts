@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { z } from 'zod';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,19 +20,28 @@ interface FirebaseAppletConfig {
 }
 
 function loadFirebaseAppletConfig(): FirebaseAppletConfig {
-  try {
-    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
-    return {
-      projectId: parsed.projectId || 'modular-robot-5hnbb',
-      firestoreDatabaseId: parsed.firestoreDatabaseId || '(default)',
-    };
-  } catch {
-    return {
-      projectId: 'modular-robot-5hnbb',
-      firestoreDatabaseId: '(default)',
-    };
+  const defaultDbId = 'ai-studio-4d68b22f-7f00-4075-8724-c7d4b93b6fd9';
+  const candidatePaths = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidatePaths) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
+      return {
+        projectId: parsed.projectId || 'modular-robot-5hnbb',
+        firestoreDatabaseId: parsed.firestoreDatabaseId || defaultDbId,
+      };
+    } catch {
+      // Try next candidate path
+    }
   }
+  return {
+    projectId: 'modular-robot-5hnbb',
+    firestoreDatabaseId: defaultDbId,
+  };
 }
 
 const FIREBASE_CFG = loadFirebaseAppletConfig();
@@ -139,6 +148,7 @@ async function verifyCallerIsAdmin(
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 
 // Read optional HMAC secret from env, or fall back to an ephemeral in-memory 32-byte key
 const OTP_SECRET =
@@ -146,11 +156,38 @@ const OTP_SECRET =
     ? process.env.OTP_HMAC_SECRET
     : crypto.randomBytes(32).toString('hex');
 
-// Session signing key for custom server-verified Admin Email+Password Bearer tokens
-const ADMIN_SESSION_SECRET =
-  process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.length >= 16
-    ? process.env.ADMIN_SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+// Ephemeral fallback signing key when neither ADMIN_SESSION_SECRET nor ADMIN_PASSWORD is set
+const EPHEMERAL_ADMIN_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+let cachedDerivedAdminSecret: { fingerprint: string; keyHex: string } | null = null;
+
+function getAdminSessionSecret(): string {
+  const explicit = stripWrappingQuotes(process.env.ADMIN_SESSION_SECRET || '');
+  if (explicit.length >= 16) return explicit;
+  const envPass = getEnvAdminPassword();
+  if (envPass) {
+    // Derive a deterministic 32-byte signing key from ADMIN_EMAIL + ADMIN_PASSWORD so stateless
+    // serverless instances (e.g., Vercel) share the exact same key without extra env config, and
+    // rotating ADMIN_PASSWORD automatically invalidates previous session tokens.
+    const adminEmail = getConfiguredAdminEmail();
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(`${adminEmail}\0${envPass}`)
+      .digest('hex');
+    if (cachedDerivedAdminSecret && cachedDerivedAdminSecret.fingerprint === fingerprint) {
+      return cachedDerivedAdminSecret.keyHex;
+    }
+    const derived = crypto
+      .scryptSync(envPass, `doict-akhaura-adm-sess-v1:${adminEmail}`, 32, {
+        N: 16384,
+        r: 8,
+        p: 1,
+      })
+      .toString('hex');
+    cachedDerivedAdminSecret = { fingerprint, keyHex: derived };
+    return derived;
+  }
+  return EPHEMERAL_ADMIN_SESSION_SECRET;
+}
 
 const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 
@@ -172,13 +209,25 @@ interface VerifiedAdminSession {
 let claimedAdminCred: ClaimedAdminCredential | null = null;
 const revokedAdminJtis = new Map<string, number>();
 
+function stripWrappingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function getConfiguredAdminEmail(): string {
-  const fromEnv = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const fromEnv = stripWrappingQuotes(process.env.ADMIN_EMAIL || '').toLowerCase();
   return fromEnv && fromEnv.includes('@') ? fromEnv : BOOTSTRAPPED_ADMIN_EMAIL;
 }
 
 function getEnvAdminPassword(): string {
-  return process.env.ADMIN_PASSWORD?.trim() || '';
+  return stripWrappingQuotes(process.env.ADMIN_PASSWORD || '');
 }
 
 function hashPasswordScrypt(password: string, salt: string): Promise<string> {
@@ -224,7 +273,7 @@ function signAdminSessionToken(email: string, mode: 'env' | 'claimed'): { token:
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sigB64 = crypto
-    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .createHmac('sha256', getAdminSessionSecret())
     .update(payloadB64)
     .digest('base64url');
   return { token: `adm.${payloadB64}.${sigB64}`, exp, jti };
@@ -238,7 +287,7 @@ function verifyAdminSessionToken(rawToken: string): VerifiedAdminSession | null 
   if (!payloadB64 || !sigB64) return null;
 
   const expectedSig = crypto
-    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .createHmac('sha256', getAdminSessionSecret())
     .update(payloadB64)
     .digest('base64url');
   if (!timingSafeCompareStrings(sigB64, expectedSig)) return null;
@@ -411,7 +460,7 @@ function isSafeHttpsGatewayUrl(rawUrl: string): boolean {
   }
 }
 
-async function createServer() {
+export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -426,6 +475,8 @@ async function createServer() {
     '/api/ai/generate-questions',
     express.json({ limit: '256kb' }),
     async (req: Request, res: Response) => {
+      req.setTimeout(120_000);
+      res.setTimeout(120_000);
       res.setHeader('Cache-Control', 'no-store');
       const authHeader = req.headers.authorization || '';
       if (!authHeader.startsWith('Bearer ')) {
@@ -482,10 +533,10 @@ async function createServer() {
         return;
       }
 
-      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      const apiKey = stripWrappingQuotes(process.env.GEMINI_API_KEY || '');
       if (!apiKey) {
         res.status(503).json({
-          error: 'সার্ভারে GEMINI_API_KEY কনফিগার করা নেই। পরিবেশ ভ্যারিয়েবল যাচাই করুন।',
+          error: 'সার্ভারে GEMINI_API_KEY কনফিগার করা নেই। Settings → Secrets থেকে API key যাচাই করুন।',
         });
         return;
       }
@@ -495,8 +546,8 @@ async function createServer() {
         input.avoidDuplicates && input.existingQuestions.length > 0
           ? input.existingQuestions
               .filter((q) => q.length > 0)
-              .slice(0, 120)
-              .map((q, idx) => `${idx + 1}. ${q.replace(/\s+/g, ' ').slice(0, 180)}`)
+              .slice(0, 80)
+              .map((q, idx) => `${idx + 1}. ${q.replace(/\s+/g, ' ').slice(0, 140)}`)
               .join('\n')
           : '';
 
@@ -557,90 +608,220 @@ ${
 }
 Generate ${input.count} brand-new, non-duplicate questions now.`;
 
+      const wantsSse =
+        typeof req.headers.accept === 'string' &&
+        req.headers.accept.includes('text/event-stream');
+
+      let clientClosed = false;
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          clientClosed = true;
+        }
+      });
+
+      const writeSseEvent = (payload: Record<string, unknown>) => {
+        if (!wantsSse || clientClosed || res.writableEnded) return;
+        try {
+          res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        } catch {
+          clientClosed = true;
+        }
+      };
+
+      const sendAiError = (statusCode: number, message: string) => {
+        if (clientClosed || res.writableEnded) return;
+        const safeStatus = statusCode >= 400 && statusCode < 600 ? statusCode : 502;
+        if (wantsSse) {
+          writeSseEvent({ type: 'error', status: safeStatus, error: message });
+          res.end();
+        } else {
+          res.status(safeStatus).json({ error: message });
+        }
+      };
+
+      const sendAiSuccess = (payload: Record<string, unknown>) => {
+        if (clientClosed || res.writableEnded) return;
+        if (wantsSse) {
+          writeSseEvent({ type: 'result', ...payload });
+          res.end();
+        } else {
+          res.json(payload);
+        }
+      };
+
+      let currentAttempt = 1;
+      let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+      if (wantsSse) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        writeSseEvent({ type: 'progress', attempt: 1 });
+        heartbeatTimer = setInterval(() => {
+          writeSseEvent({ type: 'progress', attempt: currentAttempt });
+        }, 4_000);
+      }
+
+      const extractUpstreamError = (err: unknown): { status: number; message: string; code: string } => {
+        if (typeof err !== 'object' || err === null) {
+          return { status: 0, message: String(err ?? ''), code: '' };
+        }
+        const rec = err as Record<string, unknown>;
+        const status =
+          typeof rec.status === 'number'
+            ? rec.status
+            : typeof rec.statusCode === 'number'
+              ? rec.statusCode
+              : 0;
+        const message = typeof rec.message === 'string' ? rec.message : '';
+        const cause =
+          typeof rec.cause === 'object' && rec.cause !== null
+            ? (rec.cause as Record<string, unknown>)
+            : null;
+        const code =
+          typeof rec.code === 'string'
+            ? rec.code
+            : cause && typeof cause.code === 'string'
+              ? cause.code
+              : typeof rec.name === 'string'
+                ? rec.name
+                : '';
+        return { status, message, code };
+      };
+
+      const isTransientUpstreamError = (err: unknown): boolean => {
+        const { status, message, code } = extractUpstreamError(err);
+        if ([408, 500, 502, 503, 504].includes(status)) return true;
+        const hay = `${code} ${message}`.toLowerCase();
+        return (
+          hay.includes('timeout') ||
+          hay.includes('timed out') ||
+          hay.includes('etimedout') ||
+          hay.includes('econnreset') ||
+          hay.includes('econnrefused') ||
+          hay.includes('eai_again') ||
+          hay.includes('fetch failed') ||
+          hay.includes('socket hang up') ||
+          hay.includes('und_err_') ||
+          hay.includes('unavailable') ||
+          hay.includes('deadline') ||
+          hay.includes('aborterror')
+        );
+      };
+
       try {
         const ai = new GoogleGenAI({
           apiKey,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-        });
-
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: userPrompt,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                questions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      questionText: { type: Type.STRING },
-                      type: {
-                        type: Type.STRING,
-                        enum: [
-                          'mcq',
-                          'true_false',
-                          'fill_blank',
-                          'short_answer',
-                          'english_typing',
-                          'bangla_typing',
-                        ],
-                      },
-                      optionA: { type: Type.STRING },
-                      optionB: { type: Type.STRING },
-                      optionC: { type: Type.STRING },
-                      optionD: { type: Type.STRING },
-                      correctAnswer: { type: Type.STRING },
-                      expectedAnswer: { type: Type.STRING },
-                      typingText: { type: Type.STRING },
-                      accuracyRequirement: { type: Type.NUMBER },
-                      marks: { type: Type.NUMBER },
-                      timeLimitSec: { type: Type.NUMBER },
-                      difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
-                      category: { type: Type.STRING },
-                      language: { type: Type.STRING, enum: ['bn', 'en'] },
-                      levelDifficulty: {
-                        type: Type.OBJECT,
-                        properties: {
-                          ssc: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
-                          hsc: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
-                          honours: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
-                          masters: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
-                        },
-                        required: ['ssc', 'hsc', 'honours', 'masters'],
-                      },
-                      rationale: { type: Type.STRING },
-                    },
-                    required: [
-                      'questionText',
-                      'type',
-                      'difficulty',
-                      'language',
-                      'levelDifficulty',
-                      'rationale',
-                    ],
-                  },
-                },
-              },
-              required: ['questions'],
-            },
+          httpOptions: {
+            headers: { 'User-Agent': 'aistudio-build' },
+            timeout: 90_000,
           },
         });
 
+        const generateOnce = () =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: userPrompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.LOW,
+              },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  questions: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        questionText: { type: Type.STRING },
+                        type: {
+                          type: Type.STRING,
+                          enum: [
+                            'mcq',
+                            'true_false',
+                            'fill_blank',
+                            'short_answer',
+                            'english_typing',
+                            'bangla_typing',
+                          ],
+                        },
+                        optionA: { type: Type.STRING },
+                        optionB: { type: Type.STRING },
+                        optionC: { type: Type.STRING },
+                        optionD: { type: Type.STRING },
+                        correctAnswer: { type: Type.STRING },
+                        expectedAnswer: { type: Type.STRING },
+                        typingText: { type: Type.STRING },
+                        accuracyRequirement: { type: Type.NUMBER },
+                        marks: { type: Type.NUMBER },
+                        timeLimitSec: { type: Type.NUMBER },
+                        difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                        category: { type: Type.STRING },
+                        language: { type: Type.STRING, enum: ['bn', 'en'] },
+                        levelDifficulty: {
+                          type: Type.OBJECT,
+                          properties: {
+                            ssc: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                            hsc: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                            honours: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                            masters: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                          },
+                          required: ['ssc', 'hsc', 'honours', 'masters'],
+                        },
+                        rationale: { type: Type.STRING },
+                      },
+                      required: [
+                        'questionText',
+                        'type',
+                        'difficulty',
+                        'language',
+                        'levelDifficulty',
+                        'rationale',
+                      ],
+                    },
+                  },
+                },
+                required: ['questions'],
+              },
+            },
+          });
+
+        let response: Awaited<ReturnType<typeof generateOnce>>;
+        try {
+          response = await generateOnce();
+        } catch (firstErr: unknown) {
+          if (clientClosed || !isTransientUpstreamError(firstErr)) {
+            throw firstErr;
+          }
+          currentAttempt = 2;
+          writeSseEvent({ type: 'progress', attempt: 2, retrying: true });
+          await new Promise((resolve) => setTimeout(resolve, 1_200));
+          if (clientClosed) return;
+          response = await generateOnce();
+        }
+
         const rawText = (response.text || '').trim();
         if (!rawText) {
-          res.status(502).json({ error: 'এআই মডেল থেকে কোনো উত্তর পাওয়া যায়নি। আবার চেষ্টা করুন।' });
+          sendAiError(502, 'এআই মডেল থেকে কোনো উত্তর পাওয়া যায়নি। আবার চেষ্টা করুন।');
           return;
         }
 
+        const cleanedText = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+
         let jsonOut: { questions?: unknown[] };
         try {
-          jsonOut = JSON.parse(rawText) as { questions?: unknown[] };
+          jsonOut = JSON.parse(cleanedText) as { questions?: unknown[] };
         } catch {
-          res.status(502).json({ error: 'এআই উত্তর পার্স করা যায়নি। আবার চেষ্টা করুন।' });
+          sendAiError(502, 'এআই উত্তর পার্স করা যায়নি। একসাথে ৫–৮টি প্রশ্ন দিয়ে আবার চেষ্টা করুন।');
           return;
         }
 
@@ -765,30 +946,80 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
           .filter((x): x is NonNullable<typeof x> => x !== null);
 
         if (normalized.length === 0) {
-          res.status(502).json({ error: 'বৈধ কোনো প্রশ্ন তৈরি হয়নি। কমান্ড পরিবর্তন করে আবার চেষ্টা করুন।' });
+          sendAiError(502, 'বৈধ কোনো প্রশ্ন তৈরি হয়নি। কমান্ড পরিবর্তন করে আবার চেষ্টা করুন।');
           return;
         }
 
-        res.json({
+        sendAiSuccess({
           questions: normalized,
           model: 'gemini-4-hydrogen',
-          checkedExistingCount: input.avoidDuplicates ? input.existingQuestions.length : 0,
+          checkedExistingCount: input.avoidDuplicates
+            ? Math.min(input.existingQuestions.length, 80)
+            : 0,
         });
       } catch (err: unknown) {
-        const status =
-          typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
-            ? (err as { status: number }).status
-            : 502;
-        if (status === 429) {
-          res.status(429).json({
-            error: 'এআই সেবার সাময়িক সীমা পূর্ণ হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।',
-          });
+        if (clientClosed) return;
+        const { status, message, code } = extractUpstreamError(err);
+        const hay = `${code} ${message}`.toLowerCase();
+        console.error('AI question generation failed:', { status, code, message: message.slice(0, 240) });
+
+        if (
+          status === 403 ||
+          hay.includes('api_key_invalid') ||
+          hay.includes('api key not valid') ||
+          hay.includes('permission_denied')
+        ) {
+          sendAiError(
+            status === 400 ? 400 : 403,
+            'GEMINI_API_KEY সঠিক নয় বা অনুমতি নেই। Settings → Secrets থেকে API key যাচাই করুন।',
+          );
           return;
         }
-        console.error('AI question generation failed:', err);
-        res.status(status >= 400 && status < 600 ? status : 502).json({
-          error: 'এআই প্রশ্ন তৈরি করতে ব্যর্থ হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
-        });
+        if (status === 404 || hay.includes('not_found')) {
+          sendAiError(
+            404,
+            'নির্বাচিত এআই মডেলটি সাময়িকভাবে পাওয়া যাচ্ছে না। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          );
+          return;
+        }
+        if (status === 429 || hay.includes('resource_exhausted') || hay.includes('quota')) {
+          sendAiError(
+            429,
+            'এআই সেবার সাময়িক সীমা (quota) পূর্ণ হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          );
+          return;
+        }
+        if (
+          status === 408 ||
+          status === 504 ||
+          hay.includes('timeout') ||
+          hay.includes('timed out') ||
+          hay.includes('etimedout') ||
+          hay.includes('deadline') ||
+          hay.includes('aborterror')
+        ) {
+          sendAiError(
+            504,
+            'এআই সার্ভার থেকে উত্তর আসতে বেশি সময় লাগছে। একসাথে ৫–৮টি প্রশ্ন দিয়ে আবার চেষ্টা করুন।',
+          );
+          return;
+        }
+        if (isTransientUpstreamError(err)) {
+          sendAiError(
+            503,
+            'এআই সার্ভারে সাময়িক সংযোগ ত্রুটি হয়েছে। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।',
+          );
+          return;
+        }
+        sendAiError(
+          status >= 400 && status < 600 ? status : 502,
+          'এআই প্রশ্ন তৈরি করতে ব্যর্থ হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
+        );
+      } finally {
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
       }
     },
   );
@@ -818,12 +1049,20 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
       configured: mode !== 'unconfigured',
       mode,
       adminEmail: getConfiguredAdminEmail(),
+      serverlessEnvRequired: IS_VERCEL && !hasEnv,
     });
   });
 
   // One-time first-run bootstrap claim (locks immediately after first claim or when ADMIN_PASSWORD env is set)
   app.post('/api/admin/auth/setup', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (IS_VERCEL && !getEnvAdminPassword()) {
+      res.status(503).json({
+        error:
+          'Vercel হোস্টিংয়ে স্থায়ী অ্যাডমিন লগইনের জন্য Vercel Dashboard → Project Settings → Environment Variables-এ ADMIN_EMAIL এবং ADMIN_PASSWORD যুক্ত করে Redeploy করুন।',
+      });
+      return;
+    }
     if (getEnvAdminPassword() || claimedAdminCred) {
       res.status(403).json({
         error: 'অ্যাডমিন পাসওয়ার্ড ইতিমধ্যেই কনফিগার করা আছে। অনুগ্রহ করে লগইন করুন।',
@@ -858,7 +1097,14 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
 
     try {
       const salt = crypto.randomBytes(16).toString('hex');
-      const hashHex = await hashPasswordScrypt(parsed.data.password, salt);
+      const cleanPassword = parsed.data.password.trim();
+      if (cleanPassword.length < 8) {
+        res.status(400).json({
+          error: 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।',
+        });
+        return;
+      }
+      const hashHex = await hashPasswordScrypt(cleanPassword, salt);
       // Re-check atomically after async scrypt in case of concurrent requests
       if (getEnvAdminPassword() || claimedAdminCred) {
         res.status(403).json({
@@ -917,6 +1163,7 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
     const expectedEmail = getConfiguredAdminEmail();
     const emailMatches = timingSafeCompareStrings(submittedEmail, expectedEmail);
 
+    const submittedPassword = parsed.data.password.trim();
     let passwordMatches = false;
     let mode: 'env' | 'claimed' = 'claimed';
     try {
@@ -925,14 +1172,14 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
         // Hash both inputs with a per-request salt using scrypt for uniform timing
         const compareSalt = crypto.randomBytes(16).toString('hex');
         const [aHex, bHex] = await Promise.all([
-          hashPasswordScrypt(parsed.data.password, compareSalt),
+          hashPasswordScrypt(submittedPassword, compareSalt),
           hashPasswordScrypt(envPassword, compareSalt),
         ]);
         passwordMatches = crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
       } else if (claimedAdminCred) {
         mode = 'claimed';
         passwordMatches = await verifyPasswordScrypt(
-          parsed.data.password,
+          submittedPassword,
           claimedAdminCred.salt,
           claimedAdminCred.hashHex,
         );
@@ -1178,6 +1425,12 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
     });
   });
 
+  return app;
+}
+
+async function createServer() {
+  const app = createApiApp();
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1198,7 +1451,14 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
   });
 }
 
-createServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const isDirectExecution =
+  !IS_VERCEL &&
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectExecution) {
+  createServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

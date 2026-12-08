@@ -17,7 +17,7 @@ interface AdminEmailLoginGateProps {
 }
 
 export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLoginGateProps) {
-  const { settings, adminAuthStatus, setupAdminPassword, loginAdminWithEmail } = useApp();
+  const { settings, adminAuthStatus, refreshAdminAuthStatus, setupAdminPassword, loginAdminWithEmail } = useApp();
 
   const [email, setEmail] = useState(adminAuthStatus.adminEmail || 'shamimalam.doict@gmail.com');
   const [password, setPassword] = useState('');
@@ -32,7 +32,13 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
     }
   }, [adminAuthStatus.adminEmail]);
 
-  const isSetupMode = adminAuthStatus.loaded && !adminAuthStatus.configured;
+  const isBackendUnreachable = Boolean(adminAuthStatus.backendUnreachable);
+  const isServerlessEnvMissing = Boolean(adminAuthStatus.serverlessEnvRequired);
+  const isSetupMode =
+    adminAuthStatus.loaded &&
+    !adminAuthStatus.configured &&
+    !isBackendUnreachable &&
+    !isServerlessEnvMissing;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,24 +114,58 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
           <p className="mt-1 text-xs text-slate-500">{settings.location}</p>
         </div>
 
-        <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 leading-relaxed">
-          {isSetupMode ? (
-            <>
-              প্রথমবার প্রবেশের জন্য অনুমোদিত অ্যাডমিন ই-মেইল (
-              <span className="font-mono font-semibold text-slate-800">
-                {adminAuthStatus.adminEmail}
-              </span>
-              )-এর বিপরীতে আপনার পাসওয়ার্ড নির্ধারণ করুন। স্থায়ী ব্যবহারের জন্য Settings &rarr; Secrets-এ{' '}
-              <span className="font-mono font-semibold text-slate-800">ADMIN_PASSWORD</span> সংরক্ষণ
-              করুন।
-            </>
-          ) : (
-            <>
-              শুধুমাত্র অনুমোদিত অ্যাডমিন ই-মেইল ও পাসওয়ার্ড দিয়ে ড্যাশবোর্ডে প্রবেশ করা যাবে।
-              পাসওয়ার্ডটি সার্ভার-সাইডে যাচাই করা হয়।
-            </>
-          )}
-        </div>
+        {isBackendUnreachable ? (
+          <div
+            role="alert"
+            className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 leading-relaxed space-y-2"
+          >
+            <p className="font-semibold">ব্যাকএন্ড API সার্ভারের সাথে সংযোগ করা যাচ্ছে না।</p>
+            <p>
+              হোস্টিং সার্ভার (যেমন Vercel Serverless Function) চালু আছে কিনা এবং সর্বশেষ কোড ডিপ্লয়
+              করা হয়েছে কিনা যাচাই করুন।
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshAdminAuthStatus()}
+              className="inline-flex items-center rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              পুনরায় যাচাই করুন
+            </button>
+          </div>
+        ) : isServerlessEnvMissing ? (
+          <div
+            role="alert"
+            className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 leading-relaxed space-y-1.5"
+          >
+            <p className="font-semibold">Vercel এনভায়রনমেন্ট ভ্যারিয়েবল সেট করা হয়নি।</p>
+            <p>
+              <strong>Vercel Dashboard &rarr; Project Settings &rarr; Environment Variables</strong>-এ{' '}
+              <span className="font-mono font-semibold">ADMIN_EMAIL</span>,{' '}
+              <span className="font-mono font-semibold">ADMIN_PASSWORD</span> এবং{' '}
+              <span className="font-mono font-semibold">GEMINI_API_KEY</span> যুক্ত করে{' '}
+              <strong>Redeploy</strong> করুন।
+            </p>
+          </div>
+        ) : (
+          <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 leading-relaxed">
+            {isSetupMode ? (
+              <>
+                প্রথমবার প্রবেশের জন্য অনুমোদিত অ্যাডমিন ই-মেইল (
+                <span className="font-mono font-semibold text-slate-800">
+                  {adminAuthStatus.adminEmail}
+                </span>
+                )-এর বিপরীতে আপনার পাসওয়ার্ড নির্ধারণ করুন। স্থায়ী ব্যবহারের জন্য Settings &rarr; Secrets-এ{' '}
+                <span className="font-mono font-semibold text-slate-800">ADMIN_PASSWORD</span> সংরক্ষণ
+                করুন।
+              </>
+            ) : (
+              <>
+                শুধুমাত্র অনুমোদিত অ্যাডমিন ই-মেইল ও পাসওয়ার্ড দিয়ে ড্যাশবোর্ডে প্রবেশ করা যাবে।
+                পাসওয়ার্ডটি সার্ভার-সাইডে যাচাই করা হয়।
+              </>
+            )}
+          </div>
+        )}
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" noValidate>
           <div>
@@ -210,7 +250,19 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
               className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-              <span>{errorMsg}</span>
+              <div className="space-y-1">
+                <p className="font-medium">{errorMsg}</p>
+                {!isSetupMode && adminAuthStatus.mode === 'env' && (
+                  <p className="text-[11px] text-red-700/90 leading-relaxed">
+                    সার্ভার বর্তমানে Settings &rarr; Secrets-এ সংরক্ষিত{' '}
+                    <span className="font-mono font-semibold">ADMIN_PASSWORD</span> ও{' '}
+                    <span className="font-mono font-semibold">ADMIN_EMAIL</span> (
+                    <span className="font-mono">{adminAuthStatus.adminEmail}</span>) দিয়ে যাচাই করছে।
+                    বড়/ছোট হাতের অক্ষর, বাড়তি স্পেস বা বাংলা দাড়ি (।) ছাড়া হুবহু মান সংরক্ষিত আছে
+                    কিনা যাচাই করুন।
+                  </p>
+                )}
+              </div>
             </div>
           )}
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   AlertTriangle,
@@ -97,6 +97,117 @@ const QUICK_COMMAND_TEMPLATES: Array<{
     count: 4,
   },
 ];
+
+function joinBanglaList(items: string[]): string {
+  const clean = items.filter((s) => s.trim().length > 0);
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return clean[0];
+  if (clean.length === 2) return `${clean[0]} ও ${clean[1]}`;
+  return `${clean.slice(0, -1).join(', ')} এবং ${clean[clean.length - 1]}`;
+}
+
+function getCategoryFocusHint(category: string): string {
+  const c = category.toLowerCase();
+  if (c.includes('excel') || c.includes('এক্সেল') || c.includes('ডেটা এন্ট্রি')) {
+    return ' (যেমন: ফর্মুলা, শর্টকাট, সেল ফরম্যাটিং ও বাস্তব ডেটা এন্ট্রি)';
+  }
+  if (c.includes('word') || c.includes('ওয়ার্ড') || c.includes('অফিস')) {
+    return ' (যেমন: ডকুমেন্ট ফরম্যাটিং, টেবিল, পেজ সেটআপ ও শর্টকাট)';
+  }
+  if (c.includes('ফ্রিল্যান্সিং') || c.includes('মার্কেটপ্লেস') || c.includes('fiverr') || c.includes('upwork')) {
+    return ' (যেমন: মার্কেটপ্লেস নীতিমালা, বায়ার কমিউনিকেশন, প্রোফাইল ও পেমেন্ট নিরাপত্তা)';
+  }
+  if (c.includes('সাইবার') || c.includes('ইন্টারনেট') || c.includes('নেটওয়ার্ক')) {
+    return ' (যেমন: ব্রাউজিং, ই-মেইল, ক্লাউড স্টোরেজ ও অনলাইন নিরাপত্তা)';
+  }
+  if (c.includes('গ্রাফিক্স') || c.includes('ডিজাইন') || c.includes('ক্যানভা') || c.includes('canva')) {
+    return ' (যেমন: কালার থিওরি, ফাইল ফরম্যাট, রেজোলিউশন ও ডিজাইন টুলস)';
+  }
+  if (c.includes('ওয়েব') || c.includes('html') || c.includes('css') || c.includes('প্রোগ্রামিং')) {
+    return ' (যেমন: মৌলিক কোডিং ধারণা, HTML/CSS ও বাস্তব ওয়েব ব্যবহার)';
+  }
+  if (c.includes('মার্কেটিং') || c.includes('ডিজিটাল') || c.includes('seo')) {
+    return ' (যেমন: সোশ্যাল মিডিয়া মার্কেটিং, কনটেন্ট, SEO ও অ্যানালিটিক্স)';
+  }
+  if (c.includes('টাইপিং') || c.includes('typing')) {
+    return ' (সরকারি ফ্রিল্যান্সিং বাছাই পরীক্ষার উপযোগী পরিচ্ছন্ন ও বাস্তবসম্মত অনুচ্ছেদ)';
+  }
+  if (c.includes('কম্পিউটার') || c.includes('মৌলিক') || c.includes('হার্ডওয়্যার')) {
+    return ' (যেমন: হার্ডওয়্যার, সফটওয়্যার, অপারেটিং সিস্টেম ও দৈনন্দিন ব্যবহার)';
+  }
+  return '';
+}
+
+function buildAutoCommand(params: {
+  category: string;
+  count: number;
+  selectedTypes: QuestionType[];
+  difficultyMode: DifficultyLevel | 'mixed';
+  targetLevels: string[];
+  language: 'bn' | 'en' | 'mixed';
+  defaultMarks: number;
+  defaultTimeLimitSec: number;
+  avoidDuplicates: boolean;
+  existingCount: number;
+}): string {
+  const cat = params.category.trim() || 'কম্পিউটার ও ফ্রিল্যান্সিং';
+  const focusHint = getCategoryFocusHint(cat);
+  const typeNames = params.selectedTypes.map((t) => QUESTION_TYPE_LABELS[t] || t);
+  const typesText = typeNames.length > 0 ? joinBanglaList(typeNames) : 'নৈর্ব্যক্তিক (MCQ)';
+
+  const diffText =
+    params.difficultyMode === 'mixed'
+      ? 'মিশ্র মানের (সহজ, মধ্যম ও কঠিন)'
+      : `${DIFFICULTY_LABELS[params.difficultyMode]} মানের`;
+
+  const allLevelsSelected =
+    params.targetLevels.length === 0 ||
+    params.targetLevels.length === QUESTION_CLASS_LEVELS.length;
+  const levelsText = allLevelsSelected
+    ? 'সকল শিক্ষাগত যোগ্যতার (SSC, HSC, Honours ও Masters)'
+    : `${joinBanglaList(
+        params.targetLevels.map(
+          (l) => QUESTION_CLASS_SHORT_LABELS[l as QuestionClassLevel] || l,
+        ),
+      )} শ্রেণির`;
+
+  const langText =
+    params.language === 'bn'
+      ? 'প্রমিত বাংলা ভাষায় (প্রয়োজনীয় প্রযুক্তিগত শব্দ ইংরেজিতে রেখে)'
+      : params.language === 'en'
+        ? 'স্পষ্ট ও মানসম্মত ইংরেজি ভাষায়'
+        : 'বাংলা ও ইংরেজি মিশ্র ভাষায়';
+
+  const detailNotes: string[] = [];
+  if (params.selectedTypes.includes('mcq')) {
+    detailNotes.push('MCQ প্রশ্নে ৪টি যুক্তিসঙ্গত বিকল্প ও নির্ভুল সঠিক উত্তর দিন');
+  }
+  if (params.selectedTypes.includes('short_answer')) {
+    detailNotes.push('সংক্ষিপ্ত প্রশ্নের সাথে সংক্ষিপ্ত আদর্শ উত্তর যুক্ত করুন');
+  }
+  if (
+    params.selectedTypes.includes('english_typing') ||
+    params.selectedTypes.includes('bangla_typing')
+  ) {
+    detailNotes.push('টাইপিং টেস্টের জন্য শুদ্ধ বানানসহ বাস্তবসম্মত অনুচ্ছেদ লিখুন');
+  }
+
+  const lines: string[] = [
+    `"${cat}" ক্যাটাগরি${focusHint} থেকে ${levelsText} আবেদনকারীদের জন্য ${langText} মোট ${toBnDigits(params.count)}টি ${diffText} ${typesText} প্রশ্ন তৈরি করুন।`,
+    `প্রতিটি প্রশ্ন বাস্তব কাজভিত্তিক ও স্পষ্ট হতে হবে (ডিফল্ট নম্বর: ${toBnDigits(params.defaultMarks)}, সময়সীমা: ${toBnDigits(params.defaultTimeLimitSec)} সেকেন্ড)।`,
+    `প্রতিটি প্রশ্নে শ্রেণিভেদে (SSC, HSC, Honours, Masters) সহজ/মধ্যম/কঠিন কাঠিন্য ট্যাগ ও ১ লাইনের সংক্ষিপ্ত ব্যাখ্যা যুক্ত করুন।`,
+  ];
+
+  if (detailNotes.length > 0) {
+    lines.push(`${detailNotes.join(' এবং ')}।`);
+  }
+
+  if (params.avoidDuplicates && params.existingCount > 0) {
+    lines.push('প্রশ্নব্যাংকে ইতিমধ্যে সংরক্ষিত প্রশ্নগুলোর পুনরাবৃত্তি এড়িয়ে সম্পূর্ণ নতুন প্রশ্ন তৈরি করুন।');
+  }
+
+  return lines.join(' ').slice(0, 1500);
+}
 
 function normalizeForMatch(text: string): string {
   return text
@@ -205,10 +316,8 @@ export function AiQuestionGeneratorModal({
   const [avoidDuplicates, setAvoidDuplicates] = useState(true);
 
   // Step 2: AI Command & Settings
-  const [command, setCommand] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>(
-    allCategoryNames[0] || 'কম্পিউটার মৌলিক জ্ঞান',
-  );
+  const initialCategory = allCategoryNames[0] || 'কম্পিউটার মৌলিক জ্ঞান';
+  const [selectedCategory, setSelectedCategory] = useState<string>(initialCategory);
   const [useCustomCategory, setUseCustomCategory] = useState(false);
   const [customCategoryName, setCustomCategoryName] = useState('');
   const [saveNewCategoryToDb, setSaveNewCategoryToDb] = useState(true);
@@ -219,8 +328,46 @@ export function AiQuestionGeneratorModal({
   const [language, setLanguage] = useState<'bn' | 'en' | 'mixed'>('bn');
   const [defaultMarks, setDefaultMarks] = useState(1);
   const [defaultTimeLimitSec, setDefaultTimeLimitSec] = useState(45);
+  const [isCommandAutoSynced, setIsCommandAutoSynced] = useState(true);
+  const [command, setCommand] = useState<string>(() =>
+    buildAutoCommand({
+      category: initialCategory,
+      count: 8,
+      selectedTypes: ['mcq'],
+      difficultyMode: 'mixed',
+      targetLevels: [...QUESTION_CLASS_LEVELS],
+      language: 'bn',
+      defaultMarks: 1,
+      defaultTimeLimitSec: 45,
+      avoidDuplicates: true,
+      existingCount: existingQuestions.length,
+    }),
+  );
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState('');
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
+  const [genStatusText, setGenStatusText] = useState('প্রশ্ন তৈরি হচ্ছে...');
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const userCancelledRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      userCancelledRef.current = true;
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!generating) {
+      setGenElapsedSec(0);
+      return;
+    }
+    setGenElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setGenElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [generating]);
 
   // Step 3: Generated Drafts Review
   const [drafts, setDrafts] = useState<AiGeneratedQuestionDraft[]>([]);
@@ -297,14 +444,14 @@ export function AiQuestionGeneratorModal({
     ? customCategoryName.trim()
     : selectedCategory.trim();
 
-  // Prioritize existing questions from the chosen category first (capped at 120) when sending to AI
+  // Prioritize existing questions from the chosen category first (capped at 80) when sending to AI
   const prioritizedExistingSamples = useMemo(() => {
     if (!avoidDuplicates || existingQuestions.length === 0) return [];
     const targetLower = effectiveCategory.toLowerCase();
     const sameCat: string[] = [];
     const otherCat: string[] = [];
     for (const q of existingQuestions) {
-      const txt = q.questionText.replace(/\s+/g, ' ').trim().slice(0, 220);
+      const txt = q.questionText.replace(/\s+/g, ' ').trim().slice(0, 140);
       if (!txt) continue;
       if (targetLower && q.category?.trim().toLowerCase() === targetLower) {
         sameCat.push(txt);
@@ -312,7 +459,7 @@ export function AiQuestionGeneratorModal({
         otherCat.push(txt);
       }
     }
-    return [...sameCat, ...otherCat].slice(0, 120);
+    return [...sameCat, ...otherCat].slice(0, 80);
   }, [avoidDuplicates, existingQuestions, effectiveCategory]);
 
   const toggleType = (t: QuestionType) => {
@@ -331,7 +478,49 @@ export function AiQuestionGeneratorModal({
     );
   };
 
+  const autoGeneratedCommand = useMemo(
+    () =>
+      buildAutoCommand({
+        category: effectiveCategory || initialCategory,
+        count,
+        selectedTypes,
+        difficultyMode,
+        targetLevels,
+        language,
+        defaultMarks,
+        defaultTimeLimitSec,
+        avoidDuplicates,
+        existingCount: existingQuestions.length,
+      }),
+    [
+      effectiveCategory,
+      initialCategory,
+      count,
+      selectedTypes,
+      difficultyMode,
+      targetLevels,
+      language,
+      defaultMarks,
+      defaultTimeLimitSec,
+      avoidDuplicates,
+      existingQuestions.length,
+    ],
+  );
+
+  // Keep the command textarea synced with selected filters until the admin manually edits it
+  useEffect(() => {
+    if (isCommandAutoSynced) {
+      setCommand(autoGeneratedCommand);
+    }
+  }, [isCommandAutoSynced, autoGeneratedCommand]);
+
+  const handleRegenerateAutoCommand = () => {
+    setCommand(autoGeneratedCommand);
+    setIsCommandAutoSynced(true);
+  };
+
   const applyTemplate = (tpl: (typeof QUICK_COMMAND_TEMPLATES)[number]) => {
+    setIsCommandAutoSynced(false);
     setCommand(tpl.command);
     if (allCategoryNames.includes(tpl.category)) {
       setUseCustomCategory(false);
@@ -353,6 +542,11 @@ export function AiQuestionGeneratorModal({
     setStep('command');
   };
 
+  const handleCancelGenerate = () => {
+    userCancelledRef.current = true;
+    abortControllerRef.current?.abort();
+  };
+
   const handleGenerate = async () => {
     setGenError('');
     if (!adminAuthToken && !user) {
@@ -367,47 +561,288 @@ export function AiQuestionGeneratorModal({
       setGenError('অনুগ্রহ করে একটি ক্যাটাগরি নির্বাচন করুন বা নতুন নাম লিখুন।');
       return;
     }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setGenError('আপনার ডিভাইসে ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ চালু করে আবার চেষ্টা করুন।');
+      return;
+    }
 
+    type AiPayload = {
+      error?: string;
+      questions?: Array<Omit<AiGeneratedQuestionDraft, 'tempId' | 'selected'>>;
+      checkedExistingCount?: number;
+    };
+    type AttemptOutcome =
+      | { ok: true; data: AiPayload }
+      | { ok: false; error: string; transient: boolean };
+
+    const mapHttpError = (status: number, serverMsg?: string): AttemptOutcome => {
+      if (status === 401) {
+        return {
+          ok: false,
+          transient: false,
+          error: serverMsg || 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।',
+        };
+      }
+      if (status === 403) {
+        return {
+          ok: false,
+          transient: false,
+          error: serverMsg || 'এই কার্যক্রম পরিচালনার অনুমতি নেই।',
+        };
+      }
+      if (status === 413) {
+        return {
+          ok: false,
+          transient: false,
+          error: 'পাঠানো তথ্যের আকার অনেক বড় হয়ে গেছে। কমান্ড সংক্ষিপ্ত করে আবার চেষ্টা করুন।',
+        };
+      }
+      if (status === 429) {
+        return {
+          ok: false,
+          transient: false,
+          error: serverMsg || 'অতিরিক্ত অনুরোধ পাঠানো হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+        };
+      }
+      if ([408, 502, 503, 504].includes(status)) {
+        return {
+          ok: false,
+          transient: true,
+          error:
+            serverMsg ||
+            `সার্ভার থেকে উত্তর আসতে বেশি সময় লাগছে (HTTP ${status})। একসাথে ৫–৮টি প্রশ্ন দিয়ে আবার চেষ্টা করুন।`,
+        };
+      }
+      return {
+        ok: false,
+        transient: status >= 500,
+        error: serverMsg || `এআই প্রশ্ন তৈরি করতে ব্যর্থ হয়েছে (HTTP ${status})। আবার চেষ্টা করুন।`,
+      };
+    };
+
+    const runSingleAttempt = async (
+      bearerToken: string,
+      requestBody: string,
+      signal: AbortSignal,
+    ): Promise<AttemptOutcome> => {
+      const res = await fetch('/api/ai/generate-questions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/json',
+          Authorization: `Bearer ${bearerToken}`,
+        },
+        body: requestBody,
+        signal,
+      });
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+      if (res.ok && contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let finalOutcome: AttemptOutcome | null = null;
+
+        const processBlock = (block: string) => {
+          const dataLines = block
+            .split('\n')
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trim());
+          if (dataLines.length === 0) return;
+          const rawJson = dataLines.join('\n');
+          if (!rawJson) return;
+          try {
+            const evt = JSON.parse(rawJson) as {
+              type?: string;
+              attempt?: number;
+              retrying?: boolean;
+              status?: number;
+              error?: string;
+              questions?: Array<Omit<AiGeneratedQuestionDraft, 'tempId' | 'selected'>>;
+              checkedExistingCount?: number;
+            };
+            if (evt.type === 'progress') {
+              if (evt.retrying || (typeof evt.attempt === 'number' && evt.attempt > 1)) {
+                setGenStatusText('এআই সার্ভারে পুনঃচেষ্টা চলছে...');
+              }
+            } else if (evt.type === 'result') {
+              finalOutcome = {
+                ok: true,
+                data: {
+                  questions: evt.questions,
+                  checkedExistingCount: evt.checkedExistingCount,
+                },
+              };
+            } else if (evt.type === 'error') {
+              finalOutcome = mapHttpError(evt.status ?? 502, evt.error);
+            }
+          } catch {
+            // Ignore malformed heartbeat chunk
+          }
+        };
+
+        try {
+          while (!finalOutcome) {
+            const { value, done } = await reader.read();
+            if (value) {
+              buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+              let sepIdx = buffer.indexOf('\n\n');
+              while (sepIdx !== -1) {
+                const block = buffer.slice(0, sepIdx);
+                buffer = buffer.slice(sepIdx + 2);
+                processBlock(block);
+                if (finalOutcome) break;
+                sepIdx = buffer.indexOf('\n\n');
+              }
+            }
+            if (done) {
+              buffer += decoder.decode().replace(/\r\n/g, '\n');
+              if (!finalOutcome && buffer.trim()) {
+                processBlock(buffer);
+              }
+              break;
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+
+        if (finalOutcome) return finalOutcome;
+        return {
+          ok: false,
+          transient: true,
+          error:
+            'প্রশ্ন তৈরির মাঝপথে সার্ভার সংযোগ বিচ্ছিন্ন হয়েছে। একসাথে ৫–৮টি প্রশ্ন দিয়ে আবার চেষ্টা করুন।',
+        };
+      }
+
+      const rawText = await res.text();
+      let parsed: AiPayload | null = null;
+      if (rawText.trim()) {
+        try {
+          parsed = JSON.parse(rawText) as AiPayload;
+        } catch {
+          parsed = null;
+        }
+      }
+
+      if (!res.ok) {
+        return mapHttpError(res.status, parsed?.error);
+      }
+
+      if (!parsed) {
+        return {
+          ok: false,
+          transient: true,
+          error:
+            'সার্ভার থেকে অপ্রত্যাশিত উত্তর এসেছে (সম্ভবত টাইমআউট)। একসাথে ৫–৮টি প্রশ্ন দিয়ে আবার চেষ্টা করুন।',
+        };
+      }
+
+      return { ok: true, data: parsed };
+    };
+
+    userCancelledRef.current = false;
     setGenerating(true);
+    setGenStatusText('প্রশ্ন তৈরি হচ্ছে...');
+
+    let timeoutId: number | null = null;
     try {
       const bearerToken = adminAuthToken || (user ? await user.getIdToken() : '');
       if (!bearerToken) {
         setGenError('অ্যাডমিন সেশন পাওয়া যায়নি। পুনরায় লগইন করুন।');
         return;
       }
+
       const samples = prioritizedExistingSamples;
-      const res = await fetch('/api/ai/generate-questions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bearerToken}`,
-        },
-        body: JSON.stringify({
-          command: command.trim(),
-          category: effectiveCategory,
-          questionTypes: selectedTypes,
-          count,
-          difficulty: difficultyMode,
-          targetLevels,
-          language,
-          defaultMarks,
-          defaultTimeLimitSec,
-          existingQuestions: samples,
-          avoidDuplicates,
-        }),
+      const requestBody = JSON.stringify({
+        command: command.trim(),
+        category: effectiveCategory,
+        questionTypes: selectedTypes,
+        count,
+        difficulty: difficultyMode,
+        targetLevels,
+        language,
+        defaultMarks,
+        defaultTimeLimitSec,
+        existingQuestions: samples,
+        avoidDuplicates,
       });
 
-      const data = (await res.json()) as {
-        error?: string;
-        questions?: Array<Omit<AiGeneratedQuestionDraft, 'tempId' | 'selected'>>;
-        checkedExistingCount?: number;
-      };
+      let outcome: AttemptOutcome | null = null;
 
-      if (!res.ok) {
-        setGenError(data.error || 'এআই প্রশ্ন তৈরি করতে ব্যর্থ হয়েছে।');
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        if (attempt === 2) {
+          setGenStatusText('সংযোগ পুনঃচেষ্টা করা হচ্ছে...');
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+          if (userCancelledRef.current) return;
+        }
+
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        let didTimeout = false;
+        timeoutId = window.setTimeout(() => {
+          didTimeout = true;
+          controller.abort();
+        }, 120_000);
+
+        try {
+          outcome = await runSingleAttempt(bearerToken, requestBody, controller.signal);
+        } catch (err: unknown) {
+          if (userCancelledRef.current) {
+            return;
+          }
+          const isAbort =
+            didTimeout ||
+            (typeof err === 'object' &&
+              err !== null &&
+              'name' in err &&
+              (err as { name?: unknown }).name === 'AbortError');
+          if (isAbort) {
+            outcome = {
+              ok: false,
+              transient: false,
+              error:
+                'প্রশ্ন তৈরি করতে নির্ধারিত সময়ের বেশি লেগেছে (টাইমআউট)। অনুগ্রহ করে একসাথে ৫–৮টি প্রশ্ন দিয়ে আবার চেষ্টা করুন।',
+            };
+          } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            outcome = {
+              ok: false,
+              transient: false,
+              error: 'আপনার ডিভাইসে ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ চালু করে আবার চেষ্টা করুন।',
+            };
+          } else {
+            outcome = {
+              ok: false,
+              transient: true,
+              error:
+                'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে বা সাময়িক নেটওয়ার্ক সমস্যা হয়েছে। কয়েক সেকেন্ড পর অথবা একসাথে ৫–৮টি প্রশ্ন দিয়ে আবার চেষ্টা করুন।',
+            };
+          }
+        } finally {
+          if (timeoutId !== null) {
+            window.clearTimeout(timeoutId);
+            timeoutId = null;
+          }
+        }
+
+        if (outcome.ok || !outcome.transient || attempt === 2 || userCancelledRef.current) {
+          break;
+        }
+      }
+
+      if (userCancelledRef.current) {
+        setGenError('প্রশ্ন তৈরি বাতিল করা হয়েছে।');
         return;
       }
 
+      if (!outcome || !outcome.ok) {
+        setGenError(outcome?.error || 'এআই প্রশ্ন তৈরি করতে ব্যর্থ হয়েছে।');
+        return;
+      }
+
+      const data = outcome.data;
       const rawList = Array.isArray(data.questions) ? data.questions : [];
       if (rawList.length === 0) {
         setGenError('কোনো প্রশ্ন পাওয়া যায়নি। কমান্ড পরিবর্তন করে আবার চেষ্টা করুন।');
@@ -450,9 +885,11 @@ export function AiQuestionGeneratorModal({
       setReviewFilter('all');
       setStep('review');
       notify(`${toBnDigits(builtDrafts.length)}টি প্রশ্ন তৈরি হয়েছে — যাচাই করে টিক দিন।`, 'success');
-    } catch {
-      setGenError('সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। ইন্টারনেট সংযোগ যাচাই করুন।');
     } finally {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+      abortControllerRef.current = null;
       setGenerating(false);
     }
   };
@@ -971,7 +1408,7 @@ export function AiQuestionGeneratorModal({
                       বিদ্যমান প্রশ্নব্যাংক এআই-কে দেখিয়ে ডুপ্লিকেট এড়িয়ে চলুন (প্রস্তাবিত)
                     </strong>
                     <span className="block text-[11px] text-slate-500 mt-0.5">
-                      প্রশ্ন তৈরির সময় সর্বোচ্চ ১২০টি বিদ্যমান প্রশ্ন এআই-কে রেফারেন্স হিসেবে পাঠানো হবে এবং তৈরি শেষে স্বয়ংক্রিয়ভাবে মিল (similarity) যাচাই করা হবে।
+                      প্রশ্ন তৈরির সময় সর্বোচ্চ ৮০টি বিদ্যমান প্রশ্ন এআই-কে রেফারেন্স হিসেবে পাঠানো হবে এবং তৈরি শেষে স্বয়ংক্রিয়ভাবে মিল (similarity) যাচাই করা হবে।
                     </span>
                   </span>
                 </label>
@@ -1000,27 +1437,6 @@ export function AiQuestionGeneratorModal({
                       </div>
                     </button>
                   ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                  এআই কমান্ড / নির্দেশনা লিখুন *
-                </label>
-                <textarea
-                  rows={4}
-                  value={command}
-                  onChange={(e) => setCommand(e.target.value)}
-                  placeholder="যেমন: MS Word ও Google Docs এর ফরম্যাটিং, টেবিল, মেইল মার্জ ও শেয়ারিং বিষয়ে ১০টি MCQ প্রশ্ন তৈরি কর। প্রশ্নগুলো যেন বাস্তব কাজভিত্তিক হয় এবং SSC শিক্ষার্থীদের জন্য কোনটি কঠিন ও Honours শিক্ষার্থীদের জন্য কোনটি সহজ তা ট্যাগ করো।"
-                  className="w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20 focus:border-[#0F294A]"
-                />
-                <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1">
-                  <span>
-                    {avoidDuplicates && existingQuestions.length > 0
-                      ? `ডুপ্লিকেট সুরক্ষা চালু: ${toBnDigits(prioritizedExistingSamples.length)}টি বিদ্যমান প্রশ্ন যাচাই হবে।`
-                      : 'ডুপ্লিকেট সুরক্ষা: শুধু তৈরি শেষে স্থানীয় মিল যাচাই হবে।'}
-                  </span>
-                  <span className="font-mono">{toBnDigits(command.length)} / ১৫০০</span>
                 </div>
               </div>
 
@@ -1211,6 +1627,68 @@ export function AiQuestionGeneratorModal({
                     }
                     className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
                   />
+                </div>
+              </div>
+
+              {/* Auto-generated & freely editable AI command box */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="ai-command-textarea"
+                    className="text-xs font-bold text-slate-800"
+                  >
+                    এআই কমান্ড / নির্দেশনা লিখুন *
+                    <span className="ml-2 font-normal text-[11px] text-slate-500">
+                      ·{' '}
+                      {isCommandAutoSynced
+                        ? 'উপরের সিলেকশন অনুযায়ী স্বয়ংক্রিয়ভাবে আপডেট হচ্ছে (ইচ্ছামতো যোগ/বিয়োগ করতে পারবেন)'
+                        : 'কাস্টম সম্পাদিত (আপনার পরিবর্তন সংরক্ষিত আছে)'}
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-2.5 text-[11px]">
+                    {!isCommandAutoSynced && (
+                      <button
+                        type="button"
+                        onClick={handleRegenerateAutoCommand}
+                        className="inline-flex items-center gap-1 font-semibold text-[#0F294A] hover:underline"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        সিলেকশন থেকে পুনরায় তৈরি করুন
+                      </button>
+                    )}
+                    {command.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCommandAutoSynced(false);
+                          setCommand('');
+                        }}
+                        className="font-medium text-slate-500 hover:text-red-700 hover:underline"
+                      >
+                        মুছুন
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  id="ai-command-textarea"
+                  rows={4}
+                  maxLength={1500}
+                  value={command}
+                  onChange={(e) => {
+                    setIsCommandAutoSynced(false);
+                    setCommand(e.target.value);
+                  }}
+                  placeholder="যেমন: MS Word ও Google Docs এর ফরম্যাটিং, টেবিল, মেইল মার্জ ও শেয়ারিং বিষয়ে ১০টি MCQ প্রশ্ন তৈরি করুন..."
+                  className="w-full border border-slate-300 bg-white rounded-lg px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20 focus:border-[#0F294A]"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 mt-1.5">
+                  <span>
+                    {avoidDuplicates && existingQuestions.length > 0
+                      ? `ডুপ্লিকেট সুরক্ষা চালু: ${toBnDigits(prioritizedExistingSamples.length)}টি বিদ্যমান প্রশ্ন যাচাই হবে।`
+                      : 'ডুপ্লিকেট সুরক্ষা: শুধু তৈরি শেষে স্থানীয় মিল যাচাই হবে।'}
+                  </span>
+                  <span className="font-mono tabular-nums">{toBnDigits(command.length)} / ১৫০০</span>
                 </div>
               </div>
 
@@ -1840,24 +2318,35 @@ export function AiQuestionGeneratorModal({
                 <ArrowLeft className="w-4 h-4" />
                 ব্যাংক যাচাইয়ে ফিরুন
               </button>
-              <button
-                type="button"
-                disabled={generating || command.trim().length < 3 || !effectiveCategory}
-                onClick={() => void handleGenerate()}
-                className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66] disabled:opacity-50"
-              >
-                {generating ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    প্রশ্ন তৈরি হচ্ছে...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    এআই দিয়ে {toBnDigits(count)}টি প্রশ্ন তৈরি করুন
-                  </>
+              <div className="flex items-center gap-2">
+                {generating && (
+                  <button
+                    type="button"
+                    onClick={handleCancelGenerate}
+                    className="px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
+                  >
+                    বাতিল
+                  </button>
                 )}
-              </button>
+                <button
+                  type="button"
+                  disabled={generating || command.trim().length < 3 || !effectiveCategory}
+                  onClick={() => void handleGenerate()}
+                  className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66] disabled:opacity-60 tabular-nums"
+                >
+                  {generating ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      {genStatusText} ({toBnDigits(genElapsedSec)} সে.)
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      এআই দিয়ে {toBnDigits(count)}টি প্রশ্ন তৈরি করুন
+                    </>
+                  )}
+                </button>
+              </div>
             </>
           )}
 
