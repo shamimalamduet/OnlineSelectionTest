@@ -174,76 +174,18 @@ service cloud.firestore {
 
     function isValidApplicant(data) {
       return data.keys().hasAll([
-          'applicantId', 'ownerUid', 'fullName', 'fatherName', 'motherName',
-          'dateOfBirth', 'gender', 'mobile', 'normalizedMobile',
-          'presentAddress', 'permanentAddress', 'upazila', 'district',
-          'qualifications', 'latestEducation', 'institutionName', 'passingYear',
-          'deviceOwnership', 'regularComputerUse', 'computerExperience',
-          'banglaTyping', 'englishTyping', 'englishTypingSpeed',
-          'skills', 'commitment', 'declarationAccepted', 'status',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'applicantId', 'ownerUid', 'ownerEmail', 'fullName', 'fatherName', 'motherName',
-          'dateOfBirth', 'gender', 'mobile', 'normalizedMobile', 'altMobile', 'email',
-          'presentAddress', 'permanentAddress', 'upazila', 'district', 'nidOrBirthReg', 'hasPhoto',
-          'qualifications', 'latestEducation', 'institutionName', 'passingYear', 'groupOrDept', 'gpa',
-          'deviceOwnership', 'regularComputerUse', 'computerExperience',
-          'banglaTyping', 'englishTyping', 'englishTypingSpeed',
-          'skills', 'commitment', 'allCommitmentsYes',
-          'motivation', 'aboutSelf', 'specialSkills', 'customFields', 'screeningScore',
-          'formId', 'formTitle',
-          'declarationAccepted',
-          'status', 'adminNote', 'reviewedBy', 'createdAt', 'updatedAt'
+          'applicantId', 'ownerUid', 'fullName', 'mobile', 'normalizedMobile',
+          'qualifications', 'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.applicantId) && data.applicantId.size() <= 64 &&
         isValidId(data.ownerUid) &&
-        isOptStr(data, 'ownerEmail', 160) &&
         isStr(data.fullName, 2, 160) &&
-        isStr(data.fatherName, 0, 160) &&
-        isStr(data.motherName, 0, 160) &&
-        isStr(data.dateOfBirth, 0, 20) &&
-        data.gender in ['পুরুষ', 'নারী', 'অন্যান্য', ''] &&
         isStr(data.mobile, 10, 20) &&
         isValidMobile(data.normalizedMobile) &&
-        isOptStr(data, 'altMobile', 20) &&
-        isOptStr(data, 'email', 160) &&
-        isStr(data.presentAddress, 0, 500) &&
-        isStr(data.permanentAddress, 0, 500) &&
-        isStr(data.upazila, 0, 100) &&
-        isStr(data.district, 0, 100) &&
-        isOptStr(data, 'nidOrBirthReg', 40) &&
-        (!('hasPhoto' in data) || data.hasPhoto is bool) &&
         data.qualifications is list &&
-        data.qualifications.size() >= 0 &&
         data.qualifications.size() <= 10 &&
-        (data.qualifications.size() == 0 || data.qualifications[0] is string) &&
-        data.qualifications.hasOnly(['SSC / সমমান', 'HSC / সমমান', 'Honours / স্নাতক', 'Masters / স্নাতকোত্তর', 'অন্যান্য']) &&
-        isStr(data.latestEducation, 0, 100) &&
-        isStr(data.institutionName, 0, 200) &&
-        isStr(data.passingYear, 0, 10) &&
-        isOptStr(data, 'groupOrDept', 120) &&
-        isOptStr(data, 'gpa', 20) &&
-        isStr(data.deviceOwnership, 0, 60) &&
-        data.regularComputerUse in ['হ্যাঁ', 'না', ''] &&
-        isStr(data.computerExperience, 0, 60) &&
-        data.banglaTyping in ['হ্যাঁ', 'না', ''] &&
-        data.englishTyping in ['হ্যাঁ', 'না', ''] &&
-        isStr(data.englishTypingSpeed, 0, 60) &&
-        data.skills is map && data.skills.size() <= 15 &&
-        data.commitment is map && data.commitment.size() <= 10 &&
-        (!('allCommitmentsYes' in data) || data.allCommitmentsYes is bool) &&
-        isOptStr(data, 'motivation', 2000) &&
-        isOptStr(data, 'aboutSelf', 1500) &&
-        isOptStr(data, 'specialSkills', 1000) &&
-        (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 30)) &&
-        (!('screeningScore' in data) || (data.screeningScore is number && data.screeningScore >= -500 && data.screeningScore <= 10000)) &&
-        isOptStr(data, 'formId', 80) &&
-        isOptStr(data, 'formTitle', 200) &&
         data.declarationAccepted == true &&
         data.status in ['pending', 'approved', 'rejected', 'shortlisted', 'selected'] &&
-        isOptStr(data, 'adminNote', 500) &&
-        isOptStr(data, 'reviewedBy', 160) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
