@@ -659,8 +659,7 @@ service cloud.firestore {
         isValidMobileLock(incoming()) &&
         incoming().normalizedMobile == normalizedMobile &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        existsAfter(/databases/$(database)/documents/applicants/$(incoming().applicantId));
+        incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidMobile(normalizedMobile) && isAdmin();
     }
@@ -679,8 +678,7 @@ service cloud.firestore {
         incoming().status == 'pending' &&
         !('screeningScore' in incoming()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/mobileLocks/$(incoming().normalizedMobile));
+        incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() &&
         isValidId(applicantId) &&
         isValidApplicant(incoming()) &&
