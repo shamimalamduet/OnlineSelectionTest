@@ -265,6 +265,7 @@ export interface Exam {
   strictSequential: boolean;
   maxAttempts: number;
   isActive: boolean;
+  accessMode?: 'login_required' | 'guest_open';
   instructions: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;

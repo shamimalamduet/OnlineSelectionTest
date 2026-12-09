@@ -19,6 +19,8 @@ import {
   Menu,
   RefreshCw,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
   Sliders,
   Users,
   X,
@@ -161,11 +163,15 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
     user,
     authReady,
     isAdmin,
+    firebaseIsAdmin,
     firebaseAdminReady,
     adminRole,
     adminSession,
     firebaseEmailSyncStatus,
     settings,
+    googleAuthLoading,
+    connectAdminFirestoreWithGoogle,
+    logout,
     logoutAdmin,
     sendAdminVerificationEmail,
     reloadFirebaseSession,
@@ -422,7 +428,50 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
     );
   }
 
-  // Email + Password ONLY Login Gate (never requires Google/Firebase popup)
+  // Strictly block regular/student Firebase users from entering Admin Panel or even the Admin login gate
+  if (user && !firebaseIsAdmin && firebaseEmailSyncStatus !== 'unverified_email') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F6F9] px-4 py-10">
+        <div className="w-full max-w-md rounded-xl border border-red-200 bg-white p-7 shadow-sm text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-red-50 text-[#B91C1C]">
+            <ShieldAlert className="h-6 w-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold text-[#0F294A]">
+              অ্যাডমিন প্যানেলে প্রবেশাধিকার বন্ধ
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              আপনি বর্তমানে একটি সাধারণ ইউজার/শিক্ষার্থী ই-মেইল (
+              <span className="font-mono font-semibold text-slate-900">
+                {user.email || 'অজানা'}
+              </span>
+              ) দিয়ে লগইন অবস্থায় আছেন। ইউজার ই-মেইল দিয়ে অ্যাডমিন প্যানেলে প্রবেশ করা যায় না।
+            </p>
+          </div>
+          <div className="space-y-2.5 pt-2">
+            <button
+              type="button"
+              onClick={onBackToPortal}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F294A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#173B66]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              আবেদনকারী পোর্টালে ফিরে যান
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              ইউজার সেশন থেকে লগআউট করে অ্যাডমিন লগইনে যান
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Admin ID + Password Login Gate
   if (!isAdmin || !adminSession) {
     return <AdminEmailLoginGate logoSrc={logoSrc} onBackToPortal={onBackToPortal} />;
   }
@@ -430,41 +479,58 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
   const CurrentMeta = TAB_META[activeTab];
 
   const kpiCards: { label: string; value: string; tone?: string }[] = [
-    { label: 'মোট আবেদনকারী', value: toBnDigits(stats.totalApplicants) },
+    {
+      label: 'মোট আবেদনকারী',
+      value: firebaseAdminReady ? toBnDigits(stats.totalApplicants) : '—',
+    },
     {
       label: 'নতুন আবেদন',
-      value: toBnDigits(stats.pendingApplicants),
-      tone: stats.pendingApplicants > 0 ? 'text-amber-700' : 'text-slate-900',
+      value: firebaseAdminReady ? toBnDigits(stats.pendingApplicants) : '—',
+      tone:
+        firebaseAdminReady && stats.pendingApplicants > 0 ? 'text-amber-700' : 'text-slate-900',
     },
     {
       label: 'অনুমোদিত আবেদনকারী',
-      value: toBnDigits(stats.approvedApplicants),
+      value: firebaseAdminReady ? toBnDigits(stats.approvedApplicants) : '—',
       tone: 'text-[#0F294A]',
     },
     {
       label: 'বাতিল আবেদনকারী',
-      value: toBnDigits(stats.rejectedApplicants),
-      tone: stats.rejectedApplicants > 0 ? 'text-[#B91C1C]' : 'text-slate-900',
+      value: firebaseAdminReady ? toBnDigits(stats.rejectedApplicants) : '—',
+      tone:
+        firebaseAdminReady && stats.rejectedApplicants > 0 ? 'text-[#B91C1C]' : 'text-slate-900',
     },
-    { label: 'পরীক্ষায় অংশগ্রহণকারী', value: toBnDigits(stats.liveParticipants) },
+    {
+      label: 'পরীক্ষায় অংশগ্রহণকারী',
+      value: firebaseAdminReady ? toBnDigits(stats.liveParticipants) : '—',
+    },
     {
       label: 'পরীক্ষা সম্পন্নকারী',
-      value: toBnDigits(stats.completedAttempts),
+      value: firebaseAdminReady ? toBnDigits(stats.completedAttempts) : '—',
       tone: 'text-[#15803D]',
     },
-    { label: 'অনুপস্থিত পরীক্ষার্থী', value: toBnDigits(stats.absentCandidates) },
+    {
+      label: 'অনুপস্থিত পরীক্ষার্থী',
+      value: firebaseAdminReady ? toBnDigits(stats.absentCandidates) : '—',
+    },
     {
       label: 'সর্বোচ্চ নম্বর',
-      value: stats.liveResultsCount > 0 ? toBnDigits(stats.highestScore.toFixed(1)) : '—',
+      value:
+        firebaseAdminReady && stats.liveResultsCount > 0
+          ? toBnDigits(stats.highestScore.toFixed(1))
+          : '—',
       tone: 'text-[#0F294A]',
     },
     {
       label: 'গড় নম্বর',
-      value: stats.liveResultsCount > 0 ? toBnDigits(stats.averageScore.toFixed(1)) : '—',
+      value:
+        firebaseAdminReady && stats.liveResultsCount > 0
+          ? toBnDigits(stats.averageScore.toFixed(1))
+          : '—',
     },
     {
       label: 'নির্বাচিত প্রশিক্ষণার্থী',
-      value: toBnDigits(stats.selectedTrainees),
+      value: firebaseAdminReady ? toBnDigits(stats.selectedTrainees) : '—',
       tone: 'text-[#15803D]',
     },
   ];
@@ -550,10 +616,14 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
       <div className="border-t border-white/10 p-3 space-y-2">
         <div className="rounded-lg bg-white/5 px-3 py-2.5">
           <p className="truncate text-xs font-semibold text-white">
-            {user?.displayName || 'দায়িত্বপ্রাপ্ত কর্মকর্তা'}
+            {firebaseAdminReady &&
+            user?.email?.toLowerCase() === adminSession.email.toLowerCase() &&
+            user?.displayName
+              ? user.displayName
+              : 'উপজেলা আইসিটি কর্মকর্তা'}
           </p>
           <p className="truncate text-[11px] text-slate-300">
-            {ROLE_LABELS_BN[adminRole || 'super_admin'] || 'অ্যাডমিন'} · {adminSession.email}
+            {ROLE_LABELS_BN[adminRole || 'super_admin'] || 'অ্যাডমিন'} · আইডি: {adminSession.email}
           </p>
         </div>
 
@@ -656,23 +726,21 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                       <p className="font-bold text-amber-950">
                         {firebaseEmailSyncStatus === 'unverified_email'
                           ? 'ডাটাবেস সংযোগের জন্য ই-মেইল ভেরিফিকেশন বাকি আছে'
-                          : 'Cloud Firestore লাইভ ডাটাবেস সংযোগ সক্রিয় করুন (ই-মেইল/পাসওয়ার্ড)'}
+                          : 'Cloud Firestore লাইভ ডাটাবেস সংযোগ সক্রিয় করুন'}
                       </p>
                       {firebaseEmailSyncStatus === 'unverified_email' ? (
                         <p>
-                          আপনি অ্যাডমিন প্যানেলে লগইন করেছেন, তবে সংরক্ষিত আবেদনকারী ও প্রশ্নব্যাংক
-                          দেখতে{' '}
+                          আপনি অ্যাডমিন আইডি দিয়ে লগইন করেছেন, তবে সংরক্ষিত আবেদনকারী ও প্রশ্নব্যাংক
+                          লোড করতে{' '}
                           <span className="font-mono font-semibold">{adminSession.email}</span>{' '}
-                          ঠিকানাটি একবার যাচাই (verify) করতে হবে।
+                          ঠিকানাটি একবার যাচাই (verify) করতে হবে। আপনার পূর্বের সকল তথ্য ডাটাবেসে সুরক্ষিত আছে।
                         </p>
                       ) : (
                         <p>
-                          অ্যাডমিন প্যানেল ও AI প্রশ্ন তৈরি মডিউল চালু আছে। সংরক্ষিত আবেদনকারী,
-                          প্রশ্নব্যাংক ও ফলাফল Firestore নিরাপত্তা নিয়মের কারণে সুরক্ষিত—গুগল পপ-আপ
-                          ছাড়াই সরাসরি ই-মেইল ও পাসওয়ার্ড দিয়ে ডাটাবেস সিঙ্ক করতে Firebase Console-এ{' '}
-                          <strong>Email/Password</strong> চালু করে{' '}
-                          <span className="font-mono font-semibold">{adminSession.email}</span>{' '}
-                          ইউজার যোগ করুন (একই পাসওয়ার্ডসহ), এরপর পুনরায় লগইন করুন।
+                          অ্যাডমিন প্যানেল চালু হয়েছে এবং আপনার পূর্বের সংরক্ষিত সকল প্রশ্নব্যাংক ও
+                          আবেদনকারী ডাটাবেসে সুরক্ষিত আছে। লাইভ তথ্য লোড করতে নিচের বাটনে ক্লিক করে{' '}
+                          <span className="font-mono font-semibold">{adminSession.email}</span> দিয়ে
+                          ডাটাবেস সংযুক্ত করুন অথবা Firebase Console-এ Email/Password চালু করুন।
                         </p>
                       )}
                     </div>
@@ -714,22 +782,36 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                       </>
                     ) : (
                       <>
+                        <button
+                          type="button"
+                          disabled={googleAuthLoading}
+                          onClick={async () => {
+                            const ok = await connectAdminFirestoreWithGoogle();
+                            if (ok) void loadAllData();
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#173B66] disabled:opacity-60"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          {googleAuthLoading
+                            ? 'সংযুক্ত হচ্ছে...'
+                            : `Google (${adminSession.email}) দিয়ে ডাটাবেস সংযুক্ত করুন`}
+                        </button>
                         <a
                           href={FIREBASE_CONSOLE_AUTH_PROVIDERS_URL}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#0F294A] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#173B66]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
                         >
-                          ১. Email/Password চালু করুন
+                          ১. Email/Password
                           <ExternalLink className="h-3 w-3" />
                         </a>
                         <a
                           href={FIREBASE_CONSOLE_AUTH_USERS_URL}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
                         >
-                          ২. অ্যাডমিন ইউজার যোগ করুন
+                          ২. অ্যাডমিন ইউজার
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       </>
@@ -812,7 +894,9 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                     <div>
                       <p className="text-xs text-slate-500">যাচাই অপেক্ষমাণ</p>
                       <p className="mt-0.5 text-sm font-bold text-slate-900">
-                        {toBnDigits(stats.pendingApplicants)} টি আবেদন দেখুন
+                        {firebaseAdminReady
+                          ? `${toBnDigits(stats.pendingApplicants)} টি আবেদন দেখুন`
+                          : 'ডাটাবেস সংযোগের অপেক্ষায়'}
                       </p>
                     </div>
                     <ArrowRight className="h-4 w-4 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-[#0F294A]" />
@@ -824,7 +908,11 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                     className="group flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-[#0F294A]/40"
                   >
                     <div>
-                      <p className="text-xs text-slate-500">মোট প্রশ্ন {toBnDigits(questions.length)} টি</p>
+                      <p className="text-xs text-slate-500">
+                        {firebaseAdminReady
+                          ? `মোট প্রশ্ন ${toBnDigits(questions.length)} টি`
+                          : 'প্রশ্নব্যাংক (সংযোগ প্রয়োজন)'}
+                      </p>
                       <p className="mt-0.5 text-sm font-bold text-slate-900">
                         এক্সেল থেকে প্রশ্ন আপলোড
                       </p>
@@ -840,7 +928,9 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                     <div>
                       <p className="text-xs text-slate-500">মূল্যায়ন অপেক্ষমাণ</p>
                       <p className="mt-0.5 text-sm font-bold text-slate-900">
-                        {toBnDigits(stats.pendingEvaluation)} টি উত্তরপত্র যাচাই
+                        {firebaseAdminReady
+                          ? `${toBnDigits(stats.pendingEvaluation)} টি উত্তরপত্র যাচাই`
+                          : 'ডাটাবেস সংযোগের অপেক্ষায়'}
                       </p>
                     </div>
                     <ArrowRight className="h-4 w-4 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-[#0F294A]" />
@@ -852,7 +942,11 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                     className="group flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-[#0F294A]/40"
                   >
                     <div>
-                      <p className="text-xs text-slate-500">সক্রিয় পরীক্ষা {toBnDigits(exams.filter((e) => e.isActive).length)} টি</p>
+                      <p className="text-xs text-slate-500">
+                        {firebaseAdminReady
+                          ? `সক্রিয় পরীক্ষা ${toBnDigits(exams.filter((e) => e.isActive).length)} টি`
+                          : 'পরীক্ষা (সংযোগ প্রয়োজন)'}
+                      </p>
                       <p className="mt-0.5 text-sm font-bold text-slate-900">
                         টেস্ট পরীক্ষা পরিচালনা
                       </p>
@@ -870,7 +964,11 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                         আবেদনকারীর অবস্থা ভিত্তিক বিশ্লেষণ
                       </h2>
                     </div>
-                    {applicants.length === 0 ? (
+                    {!firebaseAdminReady ? (
+                      <div className="flex h-56 items-center justify-center rounded-lg bg-slate-50 px-4 text-center text-xs text-slate-500">
+                        উপরে থেকে Cloud Firestore ডাটাবেস সংযুক্ত করলে সংরক্ষিত আবেদনকারীর তথ্য লোড হবে।
+                      </div>
+                    ) : applicants.length === 0 ? (
                       <div className="flex h-56 items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-500">
                         এখনো কোনো আবেদন জমা পড়েনি।
                       </div>
@@ -902,7 +1000,11 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                         বাছাই পরীক্ষার শতকরা নম্বর বণ্টন
                       </h2>
                     </div>
-                    {stats.liveResultsCount === 0 ? (
+                    {!firebaseAdminReady ? (
+                      <div className="flex h-56 items-center justify-center rounded-lg bg-slate-50 px-4 text-center text-xs text-slate-500">
+                        ডাটাবেস সংযুক্ত হলে ফলাফলের নম্বর বণ্টন প্রদর্শিত হবে।
+                      </div>
+                    ) : stats.liveResultsCount === 0 ? (
                       <div className="flex h-56 items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-500">
                         মূল্যায়িত ফলাফল তৈরি হলে এখানে নম্বর বণ্টন দেখাবে।
                       </div>
@@ -949,7 +1051,13 @@ export function AdminDashboard({ onBackToPortal }: AdminDashboardProps) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {applicants.length === 0 ? (
+                        {!firebaseAdminReady ? (
+                          <tr>
+                            <td colSpan={6} className="px-5 py-8 text-center text-xs text-slate-500">
+                              লাইভ ডাটাবেস সংযুক্ত না থাকায় আবেদনকারীর তালিকা এখন প্রদর্শিত হচ্ছে না।
+                            </td>
+                          </tr>
+                        ) : applicants.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="px-5 py-8 text-center text-xs text-slate-500">
                               এখনো কোনো আবেদনকারী নিবন্ধিত হননি।

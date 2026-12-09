@@ -63,8 +63,10 @@ export type FirebaseEmailSyncStatus =
 interface AppContextValue {
   user: User | null;
   authReady: boolean;
-  /** True only when authenticated through the server-verified Email + Password admin login */
+  /** True only when authenticated through the server-verified Admin ID + Password login */
   isAdmin: boolean;
+  /** True when the current Firebase Auth user is an authorized admin in Firestore rules */
+  firebaseIsAdmin: boolean;
   /** True when the browser's Firebase Auth session is also verified with admin rules access */
   firebaseAdminReady: boolean;
   adminRole: AdminUser['role'] | null;
@@ -83,6 +85,7 @@ interface AppContextValue {
     newPassword: string
   ) => Promise<{ ok: boolean; error?: string }>;
   logoutAdmin: () => Promise<void>;
+  connectAdminFirestoreWithGoogle: () => Promise<boolean>;
   sendAdminVerificationEmail: () => Promise<boolean>;
   reloadFirebaseSession: () => Promise<boolean>;
   settings: SystemSettings;
@@ -144,7 +147,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
-  const isAdmin = Boolean(adminSession && adminAuthToken);
+  const isUnverifiedBootstrappedAdmin = Boolean(
+    user &&
+      !user.emailVerified &&
+      user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+      adminSession &&
+      adminAuthToken
+  );
+  const isAdmin = Boolean(
+    adminSession && adminAuthToken && (!user || firebaseIsAdmin || isUnverifiedBootstrappedAdmin)
+  );
   const firebaseAdminReady = Boolean(user && user.emailVerified && firebaseIsAdmin);
   const adminRole: AdminUser['role'] | null = adminSession?.role || firebaseAdminRole;
 
@@ -189,13 +201,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Optional silent Firebase Email/Password sign-in so Firestore rules align automatically
-  // once Email/Password is enabled in Firebase Console (never blocks admin login if disabled).
+  // once Email/Password is enabled in Firebase Console (never mixes with any regular user session).
   const trySyncFirebaseEmailSession = useCallback(async (email: string, password: string) => {
     const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail.includes('@')) return;
     const cur = auth.currentUser;
     if (cur && cur.email?.toLowerCase() === normalizedEmail && cur.emailVerified) {
       setFirebaseEmailSyncStatus('synced');
       return;
+    }
+    if (cur && cur.email?.toLowerCase() !== normalizedEmail) {
+      await logoutUser().catch(() => {});
     }
     try {
       const cred = await signInWithEmail(normalizedEmail, password);
@@ -222,6 +238,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setupAdminPassword = useCallback(
     async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      if (auth.currentUser && !firebaseIsAdmin) {
+        return {
+          ok: false,
+          error:
+            'বর্তমানে একটি সাধারণ ইউজার ই-মেইল লগইন অবস্থায় আছে। ইউজার সেশন থেকে লগআউট না করে অ্যাডমিন প্যানেলে প্রবেশ করা যাবে না।',
+        };
+      }
       try {
         const res = await fetch('/api/admin/auth/setup', {
           method: 'POST',
@@ -279,7 +302,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'সার্ভারের সাথে সংযোগ করা যায়নি। আবার চেষ্টা করুন।' };
       }
     },
-    [notify, trySyncFirebaseEmailSession]
+    [firebaseIsAdmin, notify, trySyncFirebaseEmailSession]
   );
 
   const loginAdminWithEmail = useCallback(
@@ -287,6 +310,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       email: string,
       password: string
     ): Promise<{ ok: boolean; error?: string; setupRequired?: boolean }> => {
+      if (auth.currentUser && !firebaseIsAdmin) {
+        return {
+          ok: false,
+          error:
+            'বর্তমানে একটি সাধারণ ইউজার ই-মেইল লগইন অবস্থায় আছে। ইউজার সেশন থেকে লগআউট না করে অ্যাডমিন প্যানেলে প্রবেশ করা যাবে না।',
+        };
+      }
       try {
         const res = await fetch('/api/admin/auth/login', {
           method: 'POST',
@@ -329,7 +359,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           };
         }
         if (!res.ok || !data.token || !data.email) {
-          return { ok: false, error: data.error || 'ই-মেইল অথবা পাসওয়ার্ড সঠিক নয়।' };
+          return { ok: false, error: data.error || 'অ্যাডমিন আইডি অথবা পাসওয়ার্ড সঠিক নয়।' };
         }
         setAdminAuthToken(data.token);
         setAdminSession({
@@ -345,7 +375,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'সার্ভারের সাথে সংযোগ করা যায়নি। আবার চেষ্টা করুন।' };
       }
     },
-    [notify, refreshAdminAuthStatus, trySyncFirebaseEmailSession]
+    [firebaseIsAdmin, notify, refreshAdminAuthStatus, trySyncFirebaseEmailSession]
   );
 
   const changeAdminPassword = useCallback(
@@ -407,8 +437,76 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // Session already cleared client-side
       }
     }
+    if (auth.currentUser) {
+      try {
+        await logoutUser();
+      } catch {
+        // Ignore Firebase sign-out error
+      }
+    }
     notify('অ্যাডমিন প্যানেল থেকে লগআউট সম্পন্ন হয়েছে।', 'info');
   }, [adminAuthToken, notify]);
+
+  const connectAdminFirestoreWithGoogle = useCallback(async (): Promise<boolean> => {
+    if (!adminSession || !adminAuthToken) {
+      notify('প্রথমে অ্যাডমিন আইডি ও পাসওয়ার্ড দিয়ে লগইন করুন।', 'warning');
+      return false;
+    }
+    if (googleLoginInFlightRef.current) return false;
+    googleLoginInFlightRef.current = true;
+    setGoogleAuthLoading(true);
+    setLastGoogleAuthError(null);
+    try {
+      const cred = await signInWithGoogle();
+      const signedUser = cred.user;
+      const emailLower = (signedUser.email || '').toLowerCase();
+      const isBootstrapped = emailLower === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      if (signedUser.emailVerified && isBootstrapped) {
+        setFirebaseIsAdmin(true);
+        setFirebaseAdminRole('super_admin');
+        setFirebaseEmailSyncStatus('synced');
+        notify('Cloud Firestore লাইভ ডাটাবেস সফলভাবে সংযুক্ত হয়েছে।', 'success');
+        return true;
+      }
+
+      if (signedUser.emailVerified) {
+        try {
+          const adminSnap = await getDoc(doc(db, 'adminUsers', signedUser.uid));
+          if (adminSnap.exists()) {
+            const data = adminSnap.data() as AdminUser;
+            setFirebaseIsAdmin(true);
+            setFirebaseAdminRole(data.role || 'admin');
+            setFirebaseEmailSyncStatus('synced');
+            notify('Cloud Firestore লাইভ ডাটাবেস সফলভাবে সংযুক্ত হয়েছে।', 'success');
+            return true;
+          }
+        } catch {
+          // Fall through to reject non-admin account
+        }
+      }
+
+      // Immediately reject and sign out any non-admin Google account so a student session never leaks into Admin
+      await logoutUser().catch(() => {});
+      setFirebaseIsAdmin(false);
+      setFirebaseAdminRole(null);
+      notify(
+        `ভুল অ্যাকাউন্ট (${signedUser.email || 'অজানা'}) নির্বাচন করা হয়েছে! ডাটাবেস সংযোগের জন্য শুধুমাত্র অনুমোদিত অ্যাডমিন অ্যাকাউন্ট (${BOOTSTRAPPED_ADMIN_EMAIL}) নির্বাচন করুন।`,
+        'error'
+      );
+      return false;
+    } catch (err) {
+      const detail = describeFirebaseAuthError(err);
+      if (!detail.silent) {
+        setLastGoogleAuthError(detail);
+        notify(detail.message, detail.severity);
+      }
+      return false;
+    } finally {
+      googleLoginInFlightRef.current = false;
+      setGoogleAuthLoading(false);
+    }
+  }, [adminSession, adminAuthToken, notify]);
 
   const sendAdminVerificationEmail = useCallback(async () => {
     try {
@@ -640,6 +738,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           nextUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
         ) {
           setFirebaseEmailSyncStatus('unverified_email');
+        } else {
+          setAdminSession(null);
+          setAdminAuthToken(null);
         }
         setAuthReady(true);
         return;
@@ -664,11 +765,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else {
           setFirebaseIsAdmin(false);
           setFirebaseAdminRole(null);
+          // Strictly prevent any admin session from coexisting under a non-admin user
+          setAdminSession(null);
+          setAdminAuthToken(null);
         }
       } catch (err) {
         if (isQuotaExceededError(err)) setQuotaExceeded(true);
         setFirebaseIsAdmin(false);
         setFirebaseAdminRole(null);
+        setAdminSession(null);
+        setAdminAuthToken(null);
       } finally {
         setAuthReady(true);
       }
@@ -703,6 +809,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [notify]);
 
   const logout = useCallback(async () => {
+    setAdminSession(null);
+    setAdminAuthToken(null);
+    setFirebaseEmailSyncStatus('idle');
     await logoutUser();
     notify('সফলভাবে লগআউট করা হয়েছে।', 'info');
   }, [notify]);
@@ -713,6 +822,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user,
         authReady,
         isAdmin,
+        firebaseIsAdmin,
         firebaseAdminReady,
         adminRole,
         adminSession,
@@ -724,6 +834,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loginAdminWithEmail,
         changeAdminPassword,
         logoutAdmin,
+        connectAdminFirestoreWithGoogle,
         sendAdminVerificationEmail,
         reloadFirebaseSession,
         settings,

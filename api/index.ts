@@ -215,7 +215,7 @@ function stripWrappingQuotes(raw: string): string {
 
 function getConfiguredAdminEmail(): string {
   const fromEnv = stripWrappingQuotes(process.env.ADMIN_EMAIL || '').toLowerCase();
-  return fromEnv && fromEnv.includes('@') ? fromEnv : BOOTSTRAPPED_ADMIN_EMAIL;
+  return fromEnv ? fromEnv : BOOTSTRAPPED_ADMIN_EMAIL;
 }
 
 function getEnvAdminPassword(): string {
@@ -377,12 +377,12 @@ if (!IS_VERCEL) {
 }
 
 const adminEmailPasswordSchema = z.object({
-  email: z.string().trim().email().max(160),
+  email: z.string().trim().min(3).max(160),
   password: z.string().min(6).max(128),
 });
 
 const adminSetupSchema = z.object({
-  email: z.string().trim().email().max(160),
+  email: z.string().trim().min(3).max(160),
   password: z.string().min(8).max(128),
 });
 
@@ -722,13 +722,10 @@ Generate ${input.count} brand-new, non-duplicate questions now.`;
 
         const generateOnce = () =>
           ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: 'gemini-2.5-flash',
             contents: userPrompt,
             config: {
               systemInstruction,
-              thinkingConfig: {
-                thinkingLevel: ThinkingLevel.LOW,
-              },
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,

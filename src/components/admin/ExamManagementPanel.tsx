@@ -250,6 +250,9 @@ function ExamEditorModal({
   const [negativeMarkValue, setNegativeMarkValue] = useState(initial?.negativeMarkValue ?? 0.25);
   const [strictSequential, setStrictSequential] = useState(initial?.strictSequential ?? true);
   const [isActive, setIsActive] = useState(initial?.isActive ?? true);
+  const [accessMode, setAccessMode] = useState<'login_required' | 'guest_open'>(
+    initial?.accessMode || 'login_required'
+  );
   const [instructions, setInstructions] = useState(
     initial?.instructions ||
       '১. নিরবচ্ছিন্ন ইন্টারনেট সংযোগ নিশ্চিত করুন।\n২. প্রতিটি প্রশ্নের জন্য আলাদা সময় নির্ধারিত থাকবে।\n৩. কোনো ধরনের অসদুপায় অবলম্বন করলে পরীক্ষা বাতিল বলে গণ্য হবে।'
@@ -341,6 +344,7 @@ function ExamEditorModal({
         strictSequential,
         maxAttempts: 1,
         isActive,
+        accessMode,
         instructions: instructions.trim().slice(0, 4000),
         createdAt: initial?.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -454,6 +458,39 @@ function ExamEditorModal({
                 onChange={(e) => setPassMarks(Number(e.target.value))}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
               />
+            </div>
+          </div>
+
+          {/* Access Mode Selector */}
+          <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">পরীক্ষার্থীর প্রবেশাধিকার পদ্ধতি (Access Mode)</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer text-xs ${accessMode === 'login_required' ? 'bg-[#F2F6FA] border-[#0F294A] font-semibold text-[#0F294A]' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
+                <input
+                  type="radio"
+                  name="examAccessMode"
+                  checked={accessMode === 'login_required'}
+                  onChange={() => setAccessMode('login_required')}
+                  className="mt-0.5"
+                />
+                <div>
+                  <p className="font-bold">লগইন ও অনুমোদন আবশ্যক (Login Required)</p>
+                  <p className="text-[11px] font-normal text-slate-500 mt-0.5">পরীক্ষার্থীকে Google লগইন করতে হবে এবং আবেদন অনুমোদিত হতে হবে।</p>
+                </div>
+              </label>
+              <label className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer text-xs ${accessMode === 'guest_open' ? 'bg-[#F2F6FA] border-[#0F294A] font-semibold text-[#0F294A]' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
+                <input
+                  type="radio"
+                  name="examAccessMode"
+                  checked={accessMode === 'guest_open'}
+                  onChange={() => setAccessMode('guest_open')}
+                  className="mt-0.5"
+                />
+                <div>
+                  <p className="font-bold">লগইন ছাড়া / Guest Mode (Google Forms স্টাইল)</p>
+                  <p className="text-[11px] font-normal text-slate-500 mt-0.5">লগইন বা অনুমোদন ছাড়াই পোর্টালে এসে নাম ও মোবাইল নম্বর দিয়ে সরাসরি পরীক্ষা শুরু করা যাবে।</p>
+                </div>
+              </label>
             </div>
           </div>
 

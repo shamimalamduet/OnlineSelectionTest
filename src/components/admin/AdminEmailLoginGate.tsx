@@ -6,8 +6,8 @@ import {
   EyeOff,
   KeyRound,
   Lock,
-  Mail,
   ShieldCheck,
+  UserCheck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
@@ -44,9 +44,9 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
     e.preventDefault();
     setErrorMsg('');
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setErrorMsg('অনুগ্রহ করে সঠিক ই-মেইল ঠিকানা লিখুন।');
+    const cleanAdminId = email.trim().toLowerCase();
+    if (!cleanAdminId || cleanAdminId.length < 3) {
+      setErrorMsg('অনুগ্রহ করে সঠিক অ্যাডমিন আইডি লিখুন।');
       return;
     }
 
@@ -61,7 +61,7 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
       }
       setSubmitting(true);
       try {
-        const res = await setupAdminPassword(cleanEmail, password);
+        const res = await setupAdminPassword(cleanAdminId, password);
         if (!res.ok) {
           setErrorMsg(res.error || 'পাসওয়ার্ড সেট করা যায়নি।');
         }
@@ -78,9 +78,9 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
 
     setSubmitting(true);
     try {
-      const res = await loginAdminWithEmail(cleanEmail, password);
+      const res = await loginAdminWithEmail(cleanAdminId, password);
       if (!res.ok) {
-        setErrorMsg(res.error || 'ই-মেইল অথবা পাসওয়ার্ড সঠিক নয়।');
+        setErrorMsg(res.error || 'অ্যাডমিন আইডি অথবা পাসওয়ার্ড সঠিক নয়।');
       }
     } finally {
       setSubmitting(false);
@@ -150,7 +150,7 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
           <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 leading-relaxed">
             {isSetupMode ? (
               <>
-                প্রথমবার প্রবেশের জন্য অনুমোদিত অ্যাডমিন ই-মেইল (
+                প্রথমবার প্রবেশের জন্য অনুমোদিত অ্যাডমিন আইডি (
                 <span className="font-mono font-semibold text-slate-800">
                   {adminAuthStatus.adminEmail}
                 </span>
@@ -160,8 +160,8 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
               </>
             ) : (
               <>
-                শুধুমাত্র অনুমোদিত অ্যাডমিন ই-মেইল ও পাসওয়ার্ড দিয়ে ড্যাশবোর্ডে প্রবেশ করা যাবে।
-                পাসওয়ার্ডটি সার্ভার-সাইডে যাচাই করা হয়।
+                শুধুমাত্র অনুমোদিত <strong>অ্যাডমিন আইডি</strong> ও পাসওয়ার্ড দিয়ে ড্যাশবোর্ডে প্রবেশ
+                করা যাবে। এটি সাধারণ ইউজার বা শিক্ষার্থী ই-মেইল লগইন থেকে সম্পূর্ণ পৃথক।
               </>
             )}
           </div>
@@ -170,21 +170,21 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" noValidate>
           <div>
             <label
-              htmlFor="admin-email"
+              htmlFor="admin-id"
               className="mb-1.5 block text-xs font-semibold text-slate-700"
             >
-              অ্যাডমিন ই-মেইল ঠিকানা
+              অ্যাডমিন আইডি (Admin ID)
             </label>
             <div className="relative">
-              <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <UserCheck className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
-                id="admin-email"
-                type="email"
+                id="admin-id"
+                type="text"
                 autoComplete="username"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@example.com"
+                placeholder="shamimalam.doict@gmail.com"
                 className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/15"
               />
             </div>
@@ -276,7 +276,7 @@ export function AdminEmailLoginGate({ logoSrc, onBackToPortal }: AdminEmailLogin
               ? 'যাচাই করা হচ্ছে...'
               : isSetupMode
                 ? 'পাসওয়ার্ড সেট করুন ও প্রবেশ করুন'
-                : 'ই-মেইল দিয়ে লগইন করুন'}
+                : 'অ্যাডমিন আইডি দিয়ে লগইন করুন'}
           </button>
         </form>
 

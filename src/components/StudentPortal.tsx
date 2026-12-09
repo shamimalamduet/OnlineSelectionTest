@@ -97,6 +97,94 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
     existingAttempt: ExamAttempt | null;
   } | null>(null);
 
+  const [publicActiveExams, setPublicActiveExams] = useState<Exam[]>([]);
+  const [guestModalExam, setGuestModalExam] = useState<Exam | null>(null);
+  const [guestName, setGuestName] = useState('');
+  const [guestMobile, setGuestMobile] = useState('');
+  const [guestError, setGuestError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    void getDocs(query(collection(db, 'exams'), where('isActive', '==', true), limit(20)))
+      .then((snap) => {
+        if (!active) return;
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Exam, 'id'>) }));
+        setPublicActiveExams(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleStartGuestExam = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!guestModalExam) return;
+    const name = guestName.trim();
+    const mob = guestMobile.replace(/\D/g, '');
+    if (!name || mob.length < 10) {
+      setGuestError('অনুগ্রহ করে আপনার সঠিক নাম ও সচল মোবাইল নম্বর (কমপক্ষে ১০ ডিজিট) লিখুন।');
+      return;
+    }
+    const guestApplicant: Applicant = {
+      applicantId: `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ownerUid: user?.uid || 'guest_user',
+      fullName: name,
+      fatherName: '',
+      motherName: '',
+      dateOfBirth: '2000-01-01',
+      gender: '',
+      mobile: mob,
+      normalizedMobile: mob,
+      presentAddress: '',
+      permanentAddress: '',
+      upazila: 'আখাউড়া',
+      district: 'ব্রাহ্মণবাড়িয়া',
+      qualifications: [],
+      latestEducation: 'প্রযোজ্য নয়',
+      institutionName: '',
+      passingYear: '',
+      deviceOwnership: 'Laptop আছে',
+      regularComputerUse: 'হ্যাঁ',
+      computerExperience: 'মাঝারি',
+      banglaTyping: 'হ্যাঁ',
+      englishTyping: 'হ্যাঁ',
+      englishTypingSpeed: '২০–৩০ WPM',
+      skills: {
+        msWord: 'হ্যাঁ',
+        msExcel: 'হ্যাঁ',
+        sendEmail: 'হ্যাঁ',
+        internetBrowsing: 'হ্যাঁ',
+        googleDrive: 'হ্যাঁ',
+        priorOnlineTraining: 'না',
+        priorFreelancing: 'না',
+        knowMarketplaces: 'হ্যাঁ',
+        knowFreelancingFields: 'হ্যাঁ',
+      },
+      commitment: {
+        full30Days: 'হ্যাঁ',
+        punctualDaily: 'হ্যাঁ',
+        regularPractice: 'হ্যাঁ',
+        fourToSixHours: 'হ্যাঁ',
+        regularClassPledge: 'হ্যাঁ',
+        useOwnComputer: 'হ্যাঁ',
+        continueFreelancing: 'হ্যাঁ',
+      },
+      declarationAccepted: true,
+      status: 'approved',
+    };
+
+    setGuestModalExam(null);
+    setGuestName('');
+    setGuestMobile('');
+    setGuestError('');
+    setMyApplicant(guestApplicant);
+    setActiveExamSession({
+      exam: guestModalExam,
+      existingAttempt: null,
+    });
+  };
+
   const loadCandidateData = useCallback(async () => {
     if (!user || !user.emailVerified) {
       setMyApplicant(null);
@@ -249,13 +337,15 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
             >
               পরীক্ষা ও ফলাফল
             </button>
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="hover:text-[#0F294A] transition-colors whitespace-nowrap shrink-0"
-            >
-              অ্যাডমিন প্যানেল
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="hover:text-[#0F294A] transition-colors whitespace-nowrap shrink-0"
+              >
+                অ্যাডমিন প্যানেল
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Single Primary Action */}
@@ -422,6 +512,54 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
               </div>
             </section>
 
+            {/* Guest / Open Mode Exams Section */}
+            {publicActiveExams.filter((ex) => ex.accessMode === 'guest_open' && settings.examOpen).length > 0 && (
+              <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+                <div className="bg-gradient-to-r from-[#0F294A] to-[#173B66] text-white rounded-2xl p-6 sm:p-8 shadow-md space-y-4">
+                  <div className="flex items-center justify-between flex-wrap gap-4">
+                    <div>
+                      <span className="inline-block bg-amber-400 text-slate-950 text-[11px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider mb-2">
+                        উন্মুক্ত পরীক্ষা (Guest / Open Mode)
+                      </span>
+                      <h2 className="text-xl sm:text-2xl font-bold">লগইন ছাড়াই সরাসরি অনলাইন পরীক্ষা</h2>
+                      <p className="text-xs sm:text-sm text-slate-200 mt-1 max-w-xl">
+                        Google Forms-এর মতোই কোনো অ্যাকাউন্ট বা লগইন ছাড়াই নিজের নাম ও মোবাইল নম্বর দিয়ে নিচের পরীক্ষাগুলোতে তাৎক্ষণিক অংশগ্রহণ করুন।
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                    {publicActiveExams
+                      .filter((ex) => ex.accessMode === 'guest_open')
+                      .map((ex) => (
+                        <div key={ex.id} className="bg-white text-slate-900 rounded-xl p-5 border border-slate-200 flex flex-col justify-between gap-4 shadow-sm">
+                          <div>
+                            <h3 className="text-base font-bold text-[#0F294A]">{ex.title}</h3>
+                            <p className="text-xs text-slate-500 mt-1">
+                              তারিখ: {formatDateBn(ex.examDate)} · প্রশ্ন: {toBnDigits(ex.totalQuestions)} টি · মোট নম্বর: {toBnDigits(ex.totalMarks)}
+                            </p>
+                            {ex.description && (
+                              <p className="text-xs text-slate-600 mt-2 line-clamp-2">{ex.description}</p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGuestModalExam(ex);
+                              setGuestError('');
+                            }}
+                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66] transition-colors"
+                          >
+                            <Play className="w-4 h-4" />
+                            <span>লগইন ছাড়া পরীক্ষা শুরু করুন</span>
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              </section>
+            )}
+
             {/* Rules & Quick Links Section */}
             <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
@@ -485,14 +623,16 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
                       </div>
                     </dl>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onOpenAdmin}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0F294A] bg-[#F2F6FA] border border-slate-200 rounded-lg hover:bg-[#E7EEF6] transition-colors"
-                  >
-                    <Shield className="w-4 h-4" />
-                    দাপ্তরিক অ্যাডমিন লগইন
-                  </button>
+                  {(!user || isAdmin) && (
+                    <button
+                      type="button"
+                      onClick={onOpenAdmin}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0F294A] bg-[#F2F6FA] border border-slate-200 rounded-lg hover:bg-[#E7EEF6] transition-colors"
+                    >
+                      <Shield className="w-4 h-4" />
+                      দাপ্তরিক অ্যাডমিন লগইন
+                    </button>
+                  )}
                 </div>
               </div>
             </section>
@@ -927,9 +1067,11 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
             <button type="button" onClick={() => setView('dashboard')} className="hover:text-slate-900">
               পরীক্ষা পোর্টাল
             </button>
-            <button type="button" onClick={onOpenAdmin} className="hover:text-slate-900">
-              অ্যাডমিন প্যানেল
-            </button>
+            {(!user || isAdmin) && (
+              <button type="button" onClick={onOpenAdmin} className="hover:text-slate-900">
+                অ্যাডমিন প্যানেল
+              </button>
+            )}
           </div>
         </div>
       </footer>
@@ -951,6 +1093,64 @@ export function StudentPortal({ onOpenAdmin, initialFormId }: StudentPortalProps
           settings={settings}
           onClose={() => setPrintResult(null)}
         />
+      )}
+      {/* Guest Exam Modal */}
+      {guestModalExam && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <form onSubmit={handleStartGuestExam} className="bg-white rounded-2xl max-w-md w-full p-6 sm:p-7 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-[#0F294A]">পরীক্ষার্থীর তথ্য (Guest Mode)</h3>
+              <button type="button" onClick={() => setGuestModalExam(null)} className="text-slate-400 hover:text-slate-700">
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              <strong>{guestModalExam.title}</strong> পরীক্ষায় অংশগ্রহণের জন্য আপনার পূর্ণ নাম ও সচল মোবাইল নম্বর লিখুন।
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">পূর্ণ নাম *</label>
+                <input
+                  type="text"
+                  required
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="আপনার পূর্ণ নাম লিখুন"
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:border-[#0F294A] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">মোবাইল নম্বর (১১ ডিজিট) *</label>
+                <input
+                  type="tel"
+                  required
+                  value={guestMobile}
+                  onChange={(e) => setGuestMobile(e.target.value)}
+                  placeholder="01700000000"
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono focus:border-[#0F294A] focus:outline-none"
+                />
+              </div>
+            </div>
+            {guestError && (
+              <p className="text-xs text-red-600 bg-red-50 p-2.5 rounded-lg border border-red-200">{guestError}</p>
+            )}
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setGuestModalExam(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 text-xs font-semibold text-white bg-[#0F294A] rounded-lg hover:bg-[#173B66]"
+              >
+                পরীক্ষায় প্রবেশ করুন →
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );
